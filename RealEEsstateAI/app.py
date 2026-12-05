@@ -144,7 +144,7 @@ if st.session_state.get("view_home_page", False):
         if st.button("⬅️ Return to My Dashboard", key="btn_return_from_home", type="primary"):
             st.session_state["view_home_page"] = False
             st.rerun()
-    render_auth_ui(background_image)
+    render_auth_ui(background_image, force_render=True)
     st.stop()
 
 if (st.session_state.get("auth_user") or {}).get("role") == "admin":
@@ -1552,7 +1552,7 @@ st.markdown(
     [data-testid="stAppViewContainer"] [data-testid="stMarkdownContainer"],
     [data-testid="stAppViewContainer"] [data-testid="stCaptionContainer"],
     [data-testid="stAppViewContainer"] [data-testid="stWidgetLabel"],
-    [data-testid="stAppVīiewContainer"] [data-testid="stMetricLabel"],
+    [data-testid="stAppViewContainer"] [data-testid="stMetricLabel"],
     [data-testid="stAppViewContainer"] [data-testid="stMetricValue"],
     [data-testid="stAppViewContainer"] [data-testid="stMetricDelta"],
     [data-testid="stAppViewContainer"] [data-testid="stTable"],
@@ -1588,8 +1588,10 @@ st.markdown(
         -webkit-text-fill-color: #0B5BC2 !important;
     }}
 
-    [data-testid="stAppViewContainer"] .stButton > button,
-    [data-testid="stAppViewContainer"] .stButton > button * {{
+    [data-testid="stAppViewContainer"] .stButton button,
+    [data-testid="stAppViewContainer"] .stButton button *,
+    [data-testid="stAppViewContainer"] .stDownloadButton button,
+    [data-testid="stAppViewContainer"] .stDownloadButton button * {{
         color: #FFFFFF !important;
         -webkit-text-fill-color: #FFFFFF !important;
     }}
@@ -2022,7 +2024,7 @@ st.markdown(
         font-family: 'Inter', sans-serif !important;
     }}
 
-    .stButton > button {{
+    .stButton button {{
         width: 100%;
         background: linear-gradient(135deg, #1479E8 0%, #0B5BC2 100%) !important;
         color: #FFFFFF !important;
@@ -2037,7 +2039,7 @@ st.markdown(
         transition: all 0.2s ease;
     }}
 
-    .stButton > button:hover {{
+    .stButton button:hover {{
         background: linear-gradient(135deg, #0F66D0 0%, #0A4FAF 100%) !important;
         transform: translateY(-1px);
         box-shadow: 0 16px 28px rgba(20, 121, 232, 0.24) !important;
@@ -2159,7 +2161,7 @@ st.markdown(
             font-size: 14px !important;
         }}
 
-        .stButton > button {{
+        .stButton button {{
             min-height: 52px !important;
             font-size: 15px !important;
         }}
@@ -2441,6 +2443,9 @@ st.markdown(
     unsafe_allow_html=True
 )
 
+from ui_styles import inject_button_visibility_css
+inject_button_visibility_css()
+
 # ============================================================
 # HEADER
 # ============================================================
@@ -2522,33 +2527,33 @@ else:
 st.markdown(
     """
     <style>
-    .st-key-nav_home_btn button,
-    .st-key-logout_btn button {
+    [data-testid="stAppViewContainer"] .st-key-nav_home_btn button,
+    [data-testid="stAppViewContainer"] .st-key-logout_btn button {
         box-sizing: border-box;
         width: 100% !important;
         min-width: 0 !important;
         min-height: 46px !important;
         padding: 0.35rem 0.25rem !important;
         border-radius: 14px !important;
-        font-size: 0.72rem !important;
+        font-size: 0.78rem !important;
         white-space: nowrap !important;
         color: #FFFFFF !important;
         -webkit-text-fill-color: #FFFFFF !important;
     }
-    .st-key-nav_home_btn button {
+    [data-testid="stAppViewContainer"] .st-key-nav_home_btn button {
         background: linear-gradient(135deg, #176b68, #164f62) !important;
-        border: 1px solid rgba(148, 212, 202, 0.2) !important;
+        border: 1px solid rgba(148, 212, 202, 0.35) !important;
     }
-    .st-key-logout_btn button {
+    [data-testid="stAppViewContainer"] .st-key-logout_btn button {
         background: linear-gradient(135deg, #2879e8, #1656b9) !important;
-        border: 1px solid rgba(153, 200, 255, 0.28) !important;
+        border: 1px solid rgba(153, 200, 255, 0.38) !important;
     }
-    .st-key-nav_home_btn button [data-testid="stMarkdownContainer"] p,
-    .st-key-logout_btn button [data-testid="stMarkdownContainer"] p {
+    [data-testid="stAppViewContainer"] .st-key-nav_home_btn button [data-testid="stMarkdownContainer"] p,
+    [data-testid="stAppViewContainer"] .st-key-logout_btn button [data-testid="stMarkdownContainer"] p {
         margin: 0;
         width: 100%;
         overflow: hidden;
-        font-size: 0.72rem !important;
+        font-size: 0.78rem !important;
         line-height: 1.2;
         text-align: center;
         text-overflow: clip;
@@ -2557,15 +2562,15 @@ st.markdown(
         -webkit-text-fill-color: #FFFFFF !important;
     }
     @media (max-width: 768px) {
-        .st-key-nav_home_btn button,
-        .st-key-logout_btn button {
+        [data-testid="stAppViewContainer"] .st-key-nav_home_btn button,
+        [data-testid="stAppViewContainer"] .st-key-logout_btn button {
             min-height: 42px !important;
             padding: 0.25rem 0.15rem !important;
-            font-size: 0.66rem !important;
+            font-size: 0.7rem !important;
         }
-        .st-key-nav_home_btn button [data-testid="stMarkdownContainer"] p,
-        .st-key-logout_btn button [data-testid="stMarkdownContainer"] p {
-            font-size: 0.66rem !important;
+        [data-testid="stAppViewContainer"] .st-key-nav_home_btn button [data-testid="stMarkdownContainer"] p,
+        [data-testid="stAppViewContainer"] .st-key-logout_btn button [data-testid="stMarkdownContainer"] p {
+            font-size: 0.7rem !important;
         }
         .topbar {
             flex-direction: row !important;

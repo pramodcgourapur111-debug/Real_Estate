@@ -22,7 +22,7 @@ st.markdown(
         .block-container {
             padding: 1rem 0.75rem 2rem !important;
         }
-        .stButton > button {
+        .stButton button {
             min-height: 48px;
         }
         .stTabs [data-baseweb="tab-list"] {
@@ -39,6 +39,10 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
+
+from ui_styles import inject_button_visibility_css
+
+inject_button_visibility_css()
 
 st.title("🏢 Broker Portal")
 st.caption("Publish and manage verified property listings from your phone or desktop.")

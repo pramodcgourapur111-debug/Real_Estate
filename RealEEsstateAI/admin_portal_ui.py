@@ -12,6 +12,9 @@ import broker_manager
 
 def render_admin_portal() -> None:
     """Render the authenticated admin interface."""
+    from ui_styles import inject_button_visibility_css
+
+    inject_button_visibility_css()
     admin = auth_manager.get_current_user() or {}
     if admin.get("role") != "admin":
         st.error("Administrator access is required to view this page.")

@@ -344,13 +344,20 @@ def logout_user():
     st.rerun()
 
 
-def render_auth_ui(background_image: str | None = None) -> bool:
+def render_auth_ui(
+    background_image: str | None = None,
+    force_render: bool = False,
+) -> bool:
     """
     Render the public landing page and the three role-specific login portals.
     Returns True if user is authenticated, False if login is required.
     """
-    if is_authenticated():
+    if is_authenticated() and not force_render:
         return True
+
+    from ui_styles import inject_button_visibility_css
+
+    inject_button_visibility_css()
 
     hero_image = background_image
     if not hero_image:

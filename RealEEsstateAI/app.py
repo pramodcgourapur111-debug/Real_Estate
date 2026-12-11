@@ -1,4 +1,5 @@
 
+import logging
 import os
 from dotenv import load_dotenv
 
@@ -27,6 +28,7 @@ import numpy as np
 from datetime import datetime, timezone
 from io import BytesIO
 from html import escape
+from pathlib import Path
 import folium
 from folium.plugins import HeatMap
 import plotly.express as px
@@ -37,7 +39,14 @@ import streamlit.components.v1 as components
 from streamlit_image_coordinates import streamlit_image_coordinates
 from PIL import Image, ImageOps
 from geopy.distance import geodesic
-from price_model import MODEL_PATH, VISUAL_COLUMNS, load_or_train_model
+MODEL_PATH = ""
+VISUAL_COLUMNS = []
+from valuation_engine import estimate_home_value, estimate_land_value
+from valuation_evidence import nearby_verified_sales
+import property_dataset
+from land_visual_valuation import (
+    analyze_land_photos,
+)
 from train_land_model import (
     LAND_FEATURES,
     LAND_MODEL_PATH,
@@ -56,6 +65,7 @@ from proptech_features import (
     calculate_micro_location_score,
     explain_xgboost_prediction,
     fetch_nearby_amenities,
+    geocode_property_address,
     fetch_usd_inr_rate,
     format_indian_rupees,
     generate_valuation_pdf,
@@ -67,6 +77,27 @@ from external_property_service import (
     fetch_live_property_listings,
     is_configured as live_property_api_is_configured,
 )
+
+logger = logging.getLogger(__name__)
+
+
+def _friendly_valuation_error(error: Exception, *, is_land: bool) -> str:
+    message = str(error).casefold()
+    if "positive" in message and ("area" in message or "square feet" in message):
+        area_label = "plot area" if is_land else "living area"
+        return f"Enter a positive {area_label} in square feet and try again."
+    if any(term in message for term in ("rate", "locality", "city", "location")):
+        return (
+            "No supported local rate was found. Check the property city or locality "
+            "and try again."
+        )
+    if "india" in message or "country" in message:
+        return "Valuation is currently available for supported locations in India."
+    return (
+        "We couldn't complete this estimate. Check the property details and try "
+        "again."
+    )
+
 
 # ============================================================
 # PAGE CONFIGURATION
@@ -174,25 +205,10 @@ except Exception as e:
 # LOAD OR TRAIN VALUATION MODEL
 # ============================================================
 
-try:
-    model_bundle = load_or_train_model(source_data, images_folder, model_path)
-    model = model_bundle["model"]
-    model_features = model_bundle["feature_columns"]
-except Exception as e:
-    st.error(f"Could not load or train the valuation model: {e}")
-    st.stop()
-
-required_form_features = {
-    "sqft_living", "bedrooms", "bathrooms", "house_age", "lat", "long"
-}
-missing_form_features = sorted(required_form_features.difference(model_features))
-if missing_form_features:
-    st.error(
-        "The loaded model does not include the dataset fields used by the "
-        f"property form: {', '.join(missing_form_features)}. "
-        "Run `python price_model.py` to retrain the model."
-    )
-    st.stop()
+# Valuation now uses valuation_engine.py (INR locality-rate engine); no ML model is required.
+model = None
+model_bundle = {"interval_error": 0.0}
+model_features = ["sqft_living", "bedrooms", "bathrooms", "house_age", "lat", "long"]
 
 data = source_data.copy()
 for column in data.columns:
@@ -219,36 +235,16 @@ data["_row_key"] = range(len(data))
 def load_or_generate_land_dataset(path):
     if os.path.isfile(path):
         land_data = pd.read_csv(path)
+        if (
+            Path(path).name.casefold() == "sample_land_schema.csv"
+            and "coordinate_source" not in land_data.columns
+        ):
+            land_data["lat"] = np.nan
+            land_data["long"] = np.nan
     else:
         land_data = make_synthetic_land_data(rows=80)
-        sample_locations = [
-            ("Vidyanagar", "Hubballi", 15.3647, 75.1240),
-            ("Koramangala", "Bengaluru", 12.9352, 77.6245),
-            ("Kuvempunagar", "Mysuru", 12.2866, 76.6376),
-            ("Kadri", "Mangaluru", 12.8810, 74.8420),
-            ("Tilakwadi", "Belagavi", 15.8497, 74.4977),
-            ("Saptapur", "Dharwad", 15.4589, 75.0078),
-            ("Sedam Road", "Kalaburagi", 17.3297, 76.8343),
-            ("Manipal", "Udupi", 13.3525, 74.7928),
-        ]
-        rng = np.random.default_rng(42)
-        selected_locations = [
-            sample_locations[index % len(sample_locations)]
-            for index in range(len(land_data))
-        ]
-        land_data["area_name"] = [location[0] for location in selected_locations]
-        land_data["city"] = [location[1] for location in selected_locations]
-        land_data["lat"] = [
-            round(location[2] + rng.uniform(-0.003, 0.003), 6)
-            for location in selected_locations
-        ]
-        land_data["long"] = [
-            round(location[3] + rng.uniform(-0.003, 0.003), 6)
-            for location in selected_locations
-        ]
-        land_data["land_address"] = (
-            land_data["area_name"] + ", " + land_data["city"] + ", Karnataka"
-        )
+        land_data["lat"] = np.nan
+        land_data["long"] = np.nan
         land_data.to_csv(path, index=False)
 
     column_aliases = {
@@ -298,8 +294,6 @@ def load_or_generate_land_dataset(path):
         "road_width_ft",
         "distance_to_main_road_m",
         "water_power_utility_access",
-        "lat",
-        "long",
         "micro_location_score",
         "land_price_per_sqft",
     ):
@@ -308,6 +302,8 @@ def load_or_generate_land_dataset(path):
             land_data[column] = land_data[column].fillna(
                 land_data[column].median()
             )
+    land_data["lat"] = pd.to_numeric(land_data["lat"], errors="coerce")
+    land_data["long"] = pd.to_numeric(land_data["long"], errors="coerce")
     for column in (
         "topography_type",
         "soil_type",
@@ -353,7 +349,10 @@ if nearby_listing_request:
 
 @st.cache_data(ttl=86400, show_spinner=False)
 def cached_nearby_amenities(latitude, longitude):
-    return fetch_nearby_amenities(latitude, longitude)
+    return fetch_nearby_amenities(
+        round(float(latitude), 5),
+        round(float(longitude), 5),
+    )
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -401,20 +400,38 @@ def render_photo_quality_badge(image_content):
 
 
 def update_micro_location_score(coordinates):
+    if not coordinates:
+        st.session_state["micro_location_lookup"] = None
+        st.session_state["micro_location_status"] = "unavailable"
+        st.warning(
+            "Nearby amenity information is unavailable because this location "
+            "has no valid coordinates. You can still estimate the plot value."
+        )
+        return False
     try:
         nearby_results = cached_nearby_amenities(*coordinates)
         calculated_score = calculate_micro_location_score(nearby_results)
     except (RuntimeError, ValueError) as error:
-        st.error(f"Could not calculate the micro-location score: {error}")
-        return
+        st.session_state["micro_location_lookup"] = None
+        st.session_state["micro_location_status"] = "unavailable"
+        st.session_state["micro_location_error"] = str(error)
+        st.warning(
+            "Live nearby amenity information is unavailable; the micro-location "
+            "score is not applied. Land valuation can continue using the selected "
+            "location and available rate table."
+        )
+        return False
 
     st.session_state.micro_location_lookup = {
         "coordinates": coordinates,
         "score": calculated_score,
         "results": nearby_results,
     }
+    st.session_state["micro_location_status"] = "available"
+    st.session_state.pop("micro_location_error", None)
     st.session_state.location_score_input = int(round(calculated_score))
     st.session_state["_location_score_coordinates"] = coordinates
+    return True
 
 
 def format_home_property_option(row_key):
@@ -785,6 +802,7 @@ def nearest_historical_comparables(
     excluded_property_id=None,
     limit=3,
     radius_m=2000,
+    property_type=None,
 ):
     feature_columns = ["sqft_living", "bedrooms", "bathrooms", "house_age"]
     required_columns = {
@@ -829,6 +847,36 @@ def nearest_historical_comparables(
     comparables = comparables.dropna(
         subset=["price", *feature_columns, "lat", "long"]
     )
+    if property_type and "property_type" in property_data.columns:
+        target_type = str(property_type).strip().casefold()
+        property_type_values = (
+            property_data.loc[comparables.index, "property_type"]
+            .fillna("")
+            .astype(str)
+            .str.strip()
+            .str.casefold()
+        )
+        if target_type in {"home", "residential property"}:
+            type_mask = property_type_values.isin(
+                {
+                    "home",
+                    "residential property",
+                    "apartment",
+                    "flat",
+                    "independent house",
+                    "house",
+                    "villa",
+                }
+            )
+        else:
+            type_mask = property_type_values.eq(target_type)
+        comparables = comparables.loc[type_mask]
+    target_area = float(living_area)
+    if not math.isfinite(target_area) or target_area <= 0:
+        raise ValueError("The current property's comparison area must be positive.")
+    comparables = comparables[
+        comparables["sqft_living"].between(target_area * 0.5, target_area * 2.0)
+    ].copy()
     comparables = comparables[
         comparables["lat"].between(-90, 90)
         & comparables["long"].between(-180, 180)
@@ -1095,11 +1143,11 @@ def render_room_measurement(inspection_photos, dataset_identifier):
             )
 
 
-def render_valuation_gauge(valuation, exchange_rate, key):
+def render_valuation_gauge(valuation, key):
     """Render an INR valuation gauge with its model residual interval."""
-    predicted = float(valuation["predicted_value"]) * exchange_rate
-    lower = float(valuation["lower_bound"]) * exchange_rate
-    upper = float(valuation["upper_bound"]) * exchange_rate
+    predicted = float(valuation["predicted_value"])
+    lower = float(valuation["lower_bound"])
+    upper = float(valuation["upper_bound"])
     axis_max = max(upper * 1.15, predicted * 1.2, 1.0)
     area_value = float(
         str(valuation["attributes"].get("Living area (sq.ft)", "0")).replace(",", "")
@@ -1338,6 +1386,86 @@ except RuntimeError as error:
     exchange_rate_updated_at = None
     exchange_rate_error = str(error)
 
+# ------------------------------------------------------------
+# Dataset adapter: accept the INR sale-record schema
+# (property_id, area_sqft, sale_price_inr, ...) as well as the legacy
+# (id, sqft_living, price in USD, lat, long) schema the rest of the app uses.
+# Legacy "price" values are USD-equivalents (INR / USD-INR rate) because the
+# app multiplies them by the rate for display.
+# ------------------------------------------------------------
+def adapt_property_dataset(frame, rate):
+    """Return a frame carrying the legacy columns, deriving them when missing."""
+    out = frame.copy()
+    out.columns = [str(c).strip() for c in out.columns]
+
+    def first(*names):
+        return next((out[n] for n in names if n in out.columns), None)
+
+    def fill(name, series, default=None):
+        if name in out.columns:
+            return
+        if series is not None:
+            out[name] = series
+        elif default is not None:
+            out[name] = default
+
+    ident = first("property_id", "listing_id", "id")
+    fill("id", ident)
+    inr_price = first("sale_price_inr", "price_inr")
+    if "price" not in out.columns and inr_price is not None:
+        inr_values = pd.to_numeric(
+            inr_price.astype(str).str.replace("₹", "", regex=False).str.replace(",", "", regex=False),
+            errors="coerce",
+        )
+        out["price"] = inr_values / rate if rate else np.nan
+    area = first("area_sqft", "built_up_area_sqft", "sqft_living")
+    fill("sqft_living", area)
+    fill("sqft_lot", first("land_area_sqft", "plot_area_sqft", "area_sqft"), None)
+    fill("bedrooms", first("bedrooms"), 2)
+    fill("bathrooms", first("bathrooms"), 1)
+    fill("house_age", first("property_age_years", "age_years"), 0)
+    fill("area_name", first("locality", "area_name"))
+    if "city" not in out.columns:
+        out["city"] = ""
+    sale_date = first("sale_date")
+    if "year" not in out.columns and sale_date is not None:
+        out["year"] = pd.to_datetime(sale_date, errors="coerce").dt.year
+    if "lat" not in out.columns:
+        lat_src = first("latitude")
+        out["lat"] = lat_src if lat_src is not None else np.nan
+    if "long" not in out.columns:
+        lon_src = first("longitude", "lon", "lng")
+        out["long"] = lon_src if lon_src is not None else np.nan
+    out["lat"] = pd.to_numeric(out["lat"], errors="coerce")
+    out["long"] = pd.to_numeric(out["long"], errors="coerce")
+    if "location_score" not in out.columns:
+        out["location_score"] = 5.0
+    return out
+
+
+def clean_home_dataset(frame):
+    cleaned = frame.copy()
+    for column in cleaned.columns:
+        if column in {"id", "price", "area_name", "city"}:
+            continue
+        converted = pd.to_numeric(cleaned[column], errors="coerce")
+        # keep non-numeric text columns (e.g. furnishing) as text
+        cleaned[column] = converted if converted.notna().any() or cleaned[column].isna().all() else cleaned[column]
+    required_features = [
+        column for column in model_features if column not in {"lat", "long"}
+    ]
+    for column in model_features:
+        if column not in cleaned:
+            cleaned[column] = np.nan if column in {"lat", "long"} else 0.0
+    cleaned[model_features] = cleaned[model_features].replace([float("inf"), -float("inf")], pd.NA)
+    cleaned = cleaned.dropna(subset=required_features).reset_index(drop=True)
+    cleaned["_row_key"] = range(len(cleaned))
+    return cleaned
+
+
+source_data = adapt_property_dataset(source_data, usd_inr_rate)
+data = clean_home_dataset(source_data)
+
 
 # ============================================================
 # PROPERTY IMAGE FUNCTION
@@ -1356,7 +1484,10 @@ def normalize_property_id(property_id):
 
 
 def get_location_details(address, fallback_area=None):
-    raw_address = getattr(address, "raw", {}).get("address", {})
+    if isinstance(address, dict):
+        raw_address = address.get("address", {})
+    else:
+        raw_address = getattr(address, "raw", {}).get("address", {})
     if not isinstance(raw_address, dict):
         raw_address = {}
 
@@ -1398,6 +1529,59 @@ def get_location_details(address, fallback_area=None):
         "postcode": raw_address.get("postcode", ""),
         "country": raw_address.get("country", ""),
     }
+
+
+def _coordinate_or_none(value, *, longitude=False):
+    try:
+        coordinate = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return (
+        coordinate
+        if math.isfinite(coordinate)
+        and (-180 <= coordinate <= 180 if longitude else -90 <= coordinate <= 90)
+        else None
+    )
+
+
+def get_valid_selected_coordinates():
+    latitude = st.session_state.get("selected_lat")
+    longitude = st.session_state.get("selected_lon")
+    try:
+        latitude = float(latitude)
+        longitude = float(longitude)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if (
+        not math.isfinite(latitude)
+        or not math.isfinite(longitude)
+        or not -90 <= latitude <= 90
+        or not -180 <= longitude <= 180
+    ):
+        return None
+    return latitude, longitude
+
+
+def first_location_text(*values):
+    for value in values:
+        if value is None or pd.isna(value):
+            continue
+        text = str(value).strip()
+        if text:
+            return text
+    return ""
+
+
+def ensure_indian_valuation_location(country):
+    normalized_country = " ".join(str(country or "").split()).casefold()
+    if normalized_country and normalized_country not in {
+        "india",
+        "bharat",
+        "republic of india",
+    }:
+        raise ValueError(
+            "This valuation engine supports Indian property locations only."
+        )
 
 
 # ============================================================
@@ -2514,9 +2698,9 @@ st.markdown(
     unsafe_allow_html=True
 )
 if exchange_rate_error:
-    st.error(
-        f"{exchange_rate_error} INR valuation display is unavailable until the "
-        "exchange-rate service responds."
+    st.warning(
+        f"{exchange_rate_error} India-local property estimates and INR financial "
+        "calculations remain available; only features that convert USD data are affected."
     )
 else:
     st.caption(
@@ -2601,7 +2785,7 @@ hero_showcase_title = (
     else "Your next estimate starts here"
 )
 hero_showcase_copy = (
-    "Converted from the local dataset using the published USD-to-INR rate; not live market data."
+    "Local property prices shown in INR; this dataset median is not a live valuation."
     if has_home_records
     else "Enter your home's details below. Manual valuation is ready even without local sample records."
 )
@@ -2725,8 +2909,8 @@ with left_column:
                         "bathrooms": 2.0,
                         "house_age": 0.0,
                         "location_score": 5.0,
-                        "lat": 12.9716,
-                        "long": 77.5946,
+                        "lat": None,
+                        "long": None,
                         "area_name": "Bengaluru",
                         "city": "Bengaluru",
                     }
@@ -2847,8 +3031,33 @@ if (
     st.session_state["_active_property_key"] = active_property_key
     selected_live_listing = st.session_state.get("_selected_live_listing")
     if not selected_live_listing:
-        st.session_state.selected_lat = float(selected_property["lat"])
-        st.session_state.selected_lon = float(selected_property["long"])
+        persisted_location = st.session_state.get(
+            "property_location_records", {}
+        ).get(active_property_key)
+        if persisted_location:
+            latitude_value = _coordinate_or_none(
+                persisted_location.get("latitude")
+            )
+            longitude_value = _coordinate_or_none(
+                persisted_location.get("longitude"),
+                longitude=True,
+            )
+            if latitude_value is None or longitude_value is None:
+                latitude_value = longitude_value = None
+            st.session_state.selected_lat = latitude_value
+            st.session_state.selected_lon = longitude_value
+        else:
+            latitude_value = _coordinate_or_none(
+                selected_property.get("lat", selected_property.get("latitude"))
+            )
+            longitude_value = _coordinate_or_none(
+                selected_property.get("long", selected_property.get("longitude")),
+                longitude=True,
+            )
+            if latitude_value is None or longitude_value is None:
+                latitude_value = longitude_value = None
+            st.session_state.selected_lat = latitude_value
+            st.session_state.selected_lon = longitude_value
         selected_area = selected_property.get("area_name")
         if pd.notna(selected_area) and str(selected_area).strip():
             city = str(selected_property.get("city", "")).strip()
@@ -2861,7 +3070,9 @@ if (
             st.session_state.location_query = address
             st.session_state.selected_location_label = address
             st.session_state.selected_location_source = (
-                "Representative locality center"
+                "Property record coordinates"
+                if st.session_state.selected_lat is not None
+                else "Locality only; property coordinates unavailable"
             )
             st.session_state.selected_location_details = get_location_details(
                 None, fallback_area=f"{selected_area}, {city}".strip(", ")
@@ -2869,7 +3080,11 @@ if (
         else:
             st.session_state.location_query = "Selected property location"
             st.session_state.selected_location_label = "Selected property location"
-            st.session_state.selected_location_source = "Dataset coordinates"
+            st.session_state.selected_location_source = (
+                "Property record coordinates"
+                if st.session_state.selected_lat is not None
+                else "Coordinates unavailable"
+            )
             st.session_state.selected_location_details = get_location_details(None)
         if asset_type == "Home":
             st.session_state.home_area_input = float(selected_property["sqft_living"])
@@ -2922,9 +3137,20 @@ if isinstance(gps_data, dict) and gps_data.get("status") == "success":
             st.session_state.last_gps_coords = current_coords
             st.session_state.selected_lat = float(latitude)
             st.session_state.selected_lon = float(longitude)
+            st.session_state["micro_location_lookup"] = None
+            st.session_state["micro_location_status"] = "not_calculated"
             st.session_state.location_query = "Current location"
             st.session_state.selected_location_label = "Current GPS location"
             st.session_state.selected_location_source = "Device GPS"
+            st.session_state.selected_location_details = get_location_details(None)
+            st.session_state.setdefault("property_location_records", {})[
+                active_property_key
+            ] = {
+                "latitude": float(latitude),
+                "longitude": float(longitude),
+                "label": "Device GPS location",
+                "source": "Device GPS",
+            }
 
             try:
                 geolocator = Nominatim(user_agent="ai_estate_property_valuation")
@@ -2952,7 +3178,7 @@ if isinstance(gps_data, dict) and gps_data.get("status") == "success":
 elif isinstance(gps_data, dict) and gps_data.get("status") == "error":
     st.warning(
         f"{gps_data.get('message', 'Location access failed')} "
-        "The selected neighborhood or city center is still in use."
+        "Search or enter the property's address/coordinates manually."
     )
 
 location = st.text_input(
@@ -2960,31 +3186,163 @@ location = st.text_input(
     key="location_query",
     placeholder="City, neighborhood, ZIP code or address"
 )
+location_details_for_input = st.session_state.get("selected_location_details") or {}
+if asset_type == "Land":
+    typed_location_parts_for_input = [
+        part.strip()
+        for part in str(location or "").split(",")
+        if part.strip()
+    ]
+    location_city_for_input = first_location_text(
+        location_details_for_input.get("city"),
+        typed_location_parts_for_input[-1] if typed_location_parts_for_input else None,
+        selected_property.get("city"),
+    )
+else:
+    location_city_for_input = first_location_text(
+        location_details_for_input.get("city"),
+        location_details_for_input.get("area"),
+    )
+if not location_city_for_input:
+    st.error(
+        "Select a city or area with Find area, or enter one in the manual location "
+        "form before estimating."
+    )
 
 if st.button("Find area"):
     if location.strip():
         try:
-            geolocator = Nominatim(user_agent="ai_estate_property_valuation")
-            result = geolocator.geocode(location, timeout=10)
+            result = geocode_property_address(location)
             if result:
-                st.session_state.selected_lat = float(result.latitude)
-                st.session_state.selected_lon = float(result.longitude)
-                st.session_state.selected_location_label = result.address
+                result_latitude, result_longitude, result_address, address_parts = result
+                st.session_state.selected_lat = result_latitude
+                st.session_state.selected_lon = result_longitude
+                st.session_state.selected_location_label = result_address
                 st.session_state.selected_location_source = "Address search result"
                 st.session_state.selected_location_details = get_location_details(
-                    result
+                    {"address": address_parts}
                 )
+                st.session_state.setdefault("property_location_records", {})[
+                    active_property_key
+                ] = {
+                    "latitude": result_latitude,
+                    "longitude": result_longitude,
+                    "label": result_address,
+                    "source": "Address search result",
+                }
                 st.session_state.last_gps_coords = None
-                st.success("Area found and map updated.")
+                st.session_state["micro_location_lookup"] = None
+                st.session_state["micro_location_status"] = "not_calculated"
+                st.success(
+                    "Address geocoded and coordinates saved for this property. "
+                    "The matched pin may represent a street/address match, not a "
+                    "surveyed plot boundary; verify it before relying on nearby results."
+                )
             else:
-                st.warning("Location not found.")
-        except Exception as e:
-            st.error(f"Search failed: {e}")
+                st.warning(
+                    "Address was not found. Enter city/locality manually and add "
+                    "property coordinates if known. No city-center pin was substituted."
+                )
+        except (RuntimeError, ValueError) as error:
+            logger.warning("Property address search failed: %s", error)
+            st.warning(
+                "Location search is temporarily unavailable. Enter the city and "
+                "locality manually below, or enter property coordinates if known. "
+                "Valuation can continue with local rates without coordinates."
+            )
 
-if (
-    st.session_state.selected_lat is not None
-    and st.session_state.selected_lon is not None
-):
+with st.expander("Enter location manually"):
+    manual_col1, manual_col2 = st.columns(2)
+    with manual_col1:
+        manual_city = st.text_input("City / town", key="manual_location_city")
+        manual_locality = st.text_input(
+            "Locality / neighborhood (optional)",
+            key="manual_location_locality",
+        )
+        manual_state = st.text_input("State", key="manual_location_state")
+    with manual_col2:
+        manual_latitude = st.text_input(
+            "Latitude (optional)",
+            key="manual_location_latitude",
+            help="Leave both coordinates blank if they are unavailable.",
+        )
+        manual_longitude = st.text_input(
+            "Longitude (optional)",
+            key="manual_location_longitude",
+        )
+    if st.button("Use manual location", key="apply_manual_location"):
+        if not manual_city.strip():
+            st.error("Enter a city or town to use the manual location.")
+        elif bool(manual_latitude.strip()) != bool(manual_longitude.strip()):
+            st.error("Enter both latitude and longitude, or leave both blank.")
+        else:
+            manual_coordinates = None
+            if manual_latitude.strip():
+                try:
+                    manual_coordinates = (
+                        float(manual_latitude),
+                        float(manual_longitude),
+                    )
+                except (TypeError, ValueError, OverflowError):
+                    st.error("Latitude and longitude must be numeric.")
+                else:
+                    if (
+                        not all(math.isfinite(value) for value in manual_coordinates)
+                        or not -90 <= manual_coordinates[0] <= 90
+                        or not -180 <= manual_coordinates[1] <= 180
+                    ):
+                        st.error("Enter valid latitude and longitude coordinates.")
+                        manual_coordinates = None
+            if not manual_latitude.strip() or manual_coordinates:
+                manual_area = manual_locality.strip()
+                st.session_state["selected_location_details"] = {
+                    "area": manual_area,
+                    "city": manual_city.strip(),
+                    "state": manual_state.strip(),
+                    "road": "",
+                    "postcode": "",
+                    "country": "India",
+                }
+                st.session_state["selected_location_label"] = ", ".join(
+                    part for part in (manual_area, manual_city.strip(), manual_state.strip())
+                    if part
+                )
+                st.session_state["selected_location_source"] = (
+                    "Manual location entry"
+                )
+                st.session_state["selected_lat"] = (
+                    manual_coordinates[0] if manual_coordinates else None
+                )
+                st.session_state["selected_lon"] = (
+                    manual_coordinates[1] if manual_coordinates else None
+                )
+                st.session_state.setdefault("property_location_records", {})[
+                    active_property_key
+                ] = {
+                    "latitude": manual_coordinates[0] if manual_coordinates else None,
+                    "longitude": manual_coordinates[1] if manual_coordinates else None,
+                    "label": st.session_state["selected_location_label"],
+                    "source": "Manual location entry",
+                }
+                st.session_state.pop("_broker_listings_search_coordinates", None)
+                st.session_state.pop("_broker_listings_search_label", None)
+                st.session_state["micro_location_lookup"] = None
+                st.session_state["micro_location_status"] = (
+                    "not_calculated" if manual_coordinates else "unavailable"
+                )
+                st.session_state.pop("_location_score_coordinates", None)
+                st.success(
+                    "Manual location applied. " +
+                    (
+                        "OSM amenities can be checked for the supplied coordinates."
+                        if manual_coordinates
+                        else "No coordinates supplied; amenity scoring is unavailable, "
+                        "but land valuation can continue."
+                    )
+                )
+
+selected_coordinates = get_valid_selected_coordinates()
+if selected_coordinates is not None:
     st.markdown("**Selected Location on Map**")
     location_label = str(
         st.session_state.get(
@@ -2999,8 +3357,7 @@ if (
         "selected_location_details",
         get_location_details(None),
     )
-    latitude = float(st.session_state.selected_lat)
-    longitude = float(st.session_state.selected_lon)
+    latitude, longitude = selected_coordinates
     map_controls_col1, map_controls_col2 = st.columns(2)
     with map_controls_col1:
         broker_map_radius_km = st.select_slider(
@@ -3175,6 +3532,10 @@ if asset_type == "Home":
             step=50.0,
             key="home_area_input",
         )
+        if area <= 0:
+            st.error(
+                "Enter a positive living area in square feet to estimate this building."
+            )
         bedrooms = st.number_input(
             "Bedrooms",
             min_value=0,
@@ -3194,38 +3555,38 @@ if asset_type == "Home":
             step=1,
             key="home_age_input",
         )
+    cond_col1, cond_col2 = st.columns(2)
+    with cond_col1:
+        home_property_type = st.selectbox(
+            "Property type",
+            ["Apartment", "Independent House", "Villa"],
+            key="home_property_type",
+        )
+        home_condition = st.selectbox(
+            "Condition (inspect the property)",
+            ["Poor", "Average", "Good", "Premium"],
+            index=1,
+            key="home_condition",
+            help=(
+                "Your assessment determines the condition adjustment. Photo clarity "
+                "and lighting are reported separately and do not change the estimate."
+            ),
+        )
+    with cond_col2:
+        home_furnishing = st.selectbox(
+            "Furnishing",
+            ["Unfurnished", "Semi-Furnished", "Furnished"],
+            key="home_furnishing",
+        )
+        home_parking = st.number_input(
+            "Parking spaces", min_value=0, max_value=10, step=1, key="home_parking"
+        )
     land_details = {}
 else:
-    st.info(
-        "Land valuations use a separate land-trained model. Ensure its training "
-        "dataset uses the same currency and local market as the target plot."
+    st.caption(
+        "Land value = locality land rate × plot-specific adjustments (zoning, road, "
+        "corner, utilities, topography). Indicative only; verify with a registered valuer."
     )
-    if not LAND_MODEL_PATH.is_file():
-        st.warning(
-            f"Dedicated land model not found at {LAND_MODEL_PATH}"
-        )
-        st.caption(
-            "The automatic fallback trains from sample/demo data. Its estimates "
-            "are for demonstration only, not real market valuations."
-        )
-        if st.button("⚡ Train Model & Auto-Fix Now"):
-            try:
-                with st.spinner("Training the dedicated land demo model..."):
-                    train_land_model(
-                        land_df,
-                        model_path=LAND_MODEL_PATH,
-                        target_currency="INR",
-                        synthetic_data=True,
-                    )
-            except (OSError, ValueError, RuntimeError) as error:
-                st.error(f"Could not train the land demo model: {error}")
-            else:
-                st.session_state.allow_synthetic_land_model = True
-                st.success(
-                    "The demo model was trained. Its estimates are not real "
-                    "market valuations."
-                )
-                st.rerun()
 
     land_col1, land_col2 = st.columns(2)
     with land_col1:
@@ -3318,62 +3679,55 @@ else:
         "utilities_available": utilities_available,
     }
 
-location_coordinates = (
-    float(st.session_state.selected_lat),
-    float(st.session_state.selected_lon),
-)
+location_coordinates = selected_coordinates
 micro_location_lookup = st.session_state.get("micro_location_lookup")
 if st.button(
     "Calculate OSM micro-location score (1.5 km)",
     key="calculate_micro_location_score",
+    disabled=location_coordinates is None,
 ):
     update_micro_location_score(location_coordinates)
 
 micro_location_lookup = st.session_state.get("micro_location_lookup")
 has_current_micro_score = bool(
+    location_coordinates is not None
+    and
     micro_location_lookup
     and micro_location_lookup["coordinates"] == location_coordinates
 )
-if (
-    st.session_state.get("_location_score_coordinates") != location_coordinates
-    or "location_score_input" not in st.session_state
-):
-    default_location_score = (
-        int(round(micro_location_lookup["score"]))
-        if has_current_micro_score
-        else min(
-            10,
-            max(
-                2 if asset_type == "Land" else 1,
-                int(round(float(selected_property["location_score"]))),
-            ),
-        )
-    )
-    st.session_state.location_score_input = default_location_score
-    st.session_state["_location_score_coordinates"] = location_coordinates
-
-location_score = st.slider(
-    "Location score",
-    min_value=1,
-    max_value=10,
-    key="location_score_input",
-    help="OSM density-based score for schools, transit, hospitals, and commercial amenities, or adjust manually.",
-)
-location_score_uncalculated = (
-    asset_type == "Land"
-    and location_score == 1
-    and not has_current_micro_score
-)
-if location_score_uncalculated:
-    st.error(
-        "Location score is set to 1 (uncalculated). This will heavily undervalue "
-        "the plot in Vidyanagar, Hubballi."
-    )
-    if st.button(
-        "Run OSM 1.5 km score calculation first",
-        key="run_osm_score_before_land_valuation",
+if has_current_micro_score:
+    if (
+        st.session_state.get("_location_score_coordinates") != location_coordinates
+        or "location_score_input" not in st.session_state
     ):
-        update_micro_location_score(location_coordinates)
+        st.session_state.location_score_input = int(
+            round(micro_location_lookup["score"])
+        )
+        st.session_state["_location_score_coordinates"] = location_coordinates
+    location_score = st.slider(
+        "OpenStreetMap micro-location score",
+        min_value=1,
+        max_value=10,
+        key="location_score_input",
+        disabled=True,
+        help="Applied only when calculated successfully from nearby OSM amenities.",
+    )
+else:
+    location_score = None
+    st.caption(
+        "Micro-location score: unavailable. It is not applied to the estimate "
+        "until a nearby-amenity lookup succeeds."
+    )
+    if location_coordinates is None:
+        st.info(
+            "This manual location has no coordinates. You can still estimate "
+            "the plot using its city/locality and available indicative rates."
+        )
+    elif st.session_state.get("micro_location_status") == "unavailable":
+        st.warning(
+            "Live nearby amenity information is unavailable. Plot valuation "
+            "remains enabled without a micro-location adjustment."
+        )
 
 if has_current_micro_score:
     st.caption(
@@ -3399,9 +3753,9 @@ if asset_type == "Land":
         "access_road_type": access_road_type,
         "distance_to_main_road_m": distance_to_main_road,
         "water_power_utility_access": int(utilities_available),
-        "lat": float(st.session_state.selected_lat),
-        "long": float(st.session_state.selected_lon),
-        "micro_location_score": float(location_score),
+        "lat": location_coordinates[0] if location_coordinates else None,
+        "long": location_coordinates[1] if location_coordinates else None,
+        "micro_location_score": location_score,
     }
 
 if asset_type == "Home":
@@ -3415,19 +3769,66 @@ with st.container(border=True):
         unsafe_allow_html=True
     )
     camera_photo = st.camera_input(
-        "Take a live property photo for valuation (optional)",
+        "Take a live photo for visual-quality notes (optional)",
         key="camera_photo",
     )
+    uploaded_photos = st.file_uploader(
+        "Upload property photos (optional)",
+        type=["jpg", "jpeg", "png", "webp"],
+        accept_multiple_files=True,
+        key="valuation_photo_uploads",
+    )
+    st.caption(
+        "Photos are supplemental evidence in the valuation report. Visual-quality "
+        "notes do not change the estimated value."
+    )
+    from photo_analyzer import validate_image_file
+
     inspection_photos = []
     if camera_photo:
-        photo_content = camera_photo.getvalue()
+        valid_photo, photo_error, _ = validate_image_file(camera_photo)
+        if valid_photo:
+            photo_content = camera_photo.getvalue()
+            inspection_photos.append({
+                "filename": "camera-capture.jpg",
+                "category": "Property photo",
+                "content": photo_content,
+            })
+            st.image(photo_content, caption="Captured property photo", use_container_width=True)
+            render_photo_quality_badge(photo_content)
+        else:
+            st.warning(f"Captured photo was not used: {photo_error}")
+    for uploaded_photo in uploaded_photos or []:
+        valid_photo, photo_error, _ = validate_image_file(uploaded_photo)
+        if not valid_photo:
+            st.warning(
+                f"Uploaded photo '{uploaded_photo.name}' was not used: {photo_error}"
+            )
+            continue
+        photo_content = uploaded_photo.getvalue()
         inspection_photos.append({
-            "filename": "camera-capture.jpg",
+            "filename": uploaded_photo.name,
             "category": "Property photo",
             "content": photo_content,
         })
-        st.image(photo_content, caption="Captured property photo", use_container_width=True)
+        st.image(
+            photo_content,
+            caption=f"Uploaded property photo: {uploaded_photo.name}",
+            use_container_width=True,
+        )
         render_photo_quality_badge(photo_content)
+
+    external_land_vision_consent = False
+    if asset_type == "Land":
+        external_land_vision_consent = st.checkbox(
+            "Send photographs to the configured external vision model for structured observations",
+            value=False,
+            key="land_external_vision_consent",
+            help=(
+                "Optional. If enabled, the photo bytes are sent to the model configured "
+                "by the application administrator. No cloud service is used without consent."
+            ),
+        )
 
 st.write("")
 
@@ -3437,7 +3838,7 @@ with st.container(border=True):
     action_description = (
         "Estimate land value per square foot and total parcel value using the dedicated land model."
         if asset_type == "Land"
-        else "Use the entered property details and optional camera photo."
+        else "Use property details for valuation; photos provide visual-quality notes only."
     )
     st.markdown(f'<div class="section-title">{action_title}</div>', unsafe_allow_html=True)
     st.markdown(
@@ -3448,284 +3849,340 @@ with st.container(border=True):
     if st.button(
         action_button,
         type="primary",
-        disabled=location_score_uncalculated,
     ):
         photo_sources = [photo["content"] for photo in inspection_photos]
         visual_analysis = None
         if photo_sources:
             try:
                 if asset_type == "Land":
-                    from vision_module import analyze_land_images
-
-                    visual_analysis = analyze_land_images(photo_sources)
+                    visual_analysis = analyze_land_photos(
+                        photo_sources,
+                        allow_external_analysis=external_land_vision_consent,
+                    )
                 else:
                     from vision_module import analyze_images
 
                     visual_analysis = analyze_images(photo_sources)
-            except Exception as e:
+            except (ImportError, OSError, RuntimeError, ValueError) as error:
+                logger.warning("Property photo analysis failed: %s", error, exc_info=True)
                 st.warning(
                     f"Photo analysis is unavailable; continuing with the entered "
-                    f"property details. {e}"
+                    "property details."
                 )
 
-        image_impact = None
-        if (
-            asset_type == "Home"
-            and visual_analysis
-            and visual_analysis["room_type"] == "Open land / landscape"
-        ):
-            st.warning(
-                "The selected photo looks like open land. Home valuation was "
-                "skipped; switch Asset type to Land to enter parcel details and "
-                "use the dedicated land model."
+        if asset_type == "Land":
+            _loc = st.session_state.get("selected_location_details") or {}
+            typed_location_parts = [
+                part.strip()
+                for part in str(st.session_state.get("location_query") or "").split(",")
+                if part.strip()
+            ]
+            _city = first_location_text(
+                _loc.get("city"),
+                typed_location_parts[-1] if typed_location_parts else None,
+                selected_property.get("city"),
             )
-        elif asset_type == "Land":
-            try:
-                if not LAND_MODEL_PATH.is_file():
-                    with st.spinner(
-                        "Training a demo land model from the loaded sample records..."
-                    ):
-                        train_land_model(
-                            land_df,
-                            model_path=LAND_MODEL_PATH,
-                            target_currency="INR",
-                            synthetic_data=True,
-                        )
-                    st.session_state.allow_synthetic_land_model = True
-                land_bundle = load_land_model(
-                    LAND_MODEL_PATH,
-                    allow_synthetic=st.session_state.get(
-                        "allow_synthetic_land_model",
-                        False,
-                    ),
-                )
-                land_property_data = pd.DataFrame(
-                    [land_model_features],
-                    columns=LAND_FEATURES,
-                )
-                price_per_sqft = float(land_bundle["model"].predict(land_property_data)[0])
-                if not math.isfinite(price_per_sqft) or price_per_sqft <= 0:
-                    raise ValueError("The land model returned an invalid price per square foot.")
-            except FileNotFoundError as error:
-                st.warning(str(error))
-            except Exception as error:
-                st.error(f"Land valuation failed: {error}")
-            else:
-                if land_bundle.get("synthetic_data", False):
-                    st.warning(
-                        "This estimate uses a synthetic demo model and must not "
-                        "be treated as a real property valuation."
-                    )
-                contributions = []
-                try:
-                    contributions = explain_land_prediction(
-                        land_bundle,
-                        land_property_data,
-                    )
-                except (ImportError, RuntimeError, TypeError, ValueError) as error:
-                    st.warning(f"Land TreeSHAP explanations are unavailable: {error}")
-                target_currency = land_bundle["target_currency"]
-                display_rate = (
-                    1.0 if target_currency == "INR" else usd_inr_rate
-                )
-                total_price = price_per_sqft * area
-                interval_error = land_bundle.get("interval_error")
-                total_interval_error = (
-                    interval_error * area
-                    if interval_error is not None
-                    else None
-                )
-                st.session_state.last_land_valuation = {
-                    "property_name": property_label,
-                    "plot_area_sqft": float(area),
-                    "price_per_sqft": price_per_sqft,
-                    "total_price": total_price,
-                    "target_currency": target_currency,
-                    "interval_error": total_interval_error,
-                    "feature_contributions": contributions,
-                    "model_metrics": land_bundle.get("metrics", {}),
-                }
-                if display_rate is None:
-                    st.error(
-                        "The land model predicts USD, but INR conversion is "
-                        "unavailable. The model-currency estimate is shown instead."
-                    )
-                    display_rate = 1.0
-                    currency_label = "USD"
-                else:
-                    currency_label = "INR"
-                st.metric(
-                    f"Total Land Parcel Value ({currency_label})",
-                    format_indian_rupees(total_price * display_rate)
-                    if currency_label == "INR"
-                    else f"${total_price:,.2f}",
-                )
-                per_sqft_value = price_per_sqft * display_rate
-                st.metric(
-                    f"Estimated Price per sq. ft. ({currency_label})",
-                    format_indian_rupees(per_sqft_value)
-                    if currency_label == "INR"
-                    else f"${price_per_sqft:,.2f}",
-                )
-                st.caption(
-                    "Land value is plot area multiplied by the model's estimated "
-                    f"price per square foot. Training target currency: {target_currency}."
-                )
-                if interval_error is not None:
-                    st.caption(
-                        "90% Residual Value Range (held-out estimate): "
-                        + (
-                            f"{format_indian_rupees(max(0, total_price - total_interval_error) * display_rate)}"
-                            " to "
-                            f"{format_indian_rupees((total_price + total_interval_error) * display_rate)}"
-                            if currency_label == "INR"
-                            else f"${max(0, total_price - total_interval_error):,.2f} to "
-                            f"${total_price + total_interval_error:,.2f}"
-                        )
-                    )
-                if contributions and (
-                    target_currency == "INR" or usd_inr_rate is not None
-                ):
-                    st.markdown("**TreeSHAP land value drivers**")
-                    st.caption(
-                        "Contributions are estimated effects on total plot value "
-                        "relative to the model baseline."
-                    )
-                    render_land_contributions(
-                        contributions,
-                        area,
-                        target_currency,
-                        usd_inr_rate,
-                    )
-                elif contributions:
-                    st.info(
-                        "TreeSHAP contributions are available after the USD-to-INR "
-                        "exchange rate is restored."
-                    )
-                training_metrics = land_bundle.get("metrics", {})
-                if training_metrics:
-                    st.caption(
-                        "Land model holdout metrics — "
-                        f"R² {training_metrics.get('r2', float('nan')):.3f}, "
-                        f"MAE {training_metrics.get('mae', float('nan')):,.2f} "
-                        f"{target_currency}/sq.ft."
-                    )
-        else:
-            property_data = pd.DataFrame(
-                [{column: selected_property.get(column, 0.0) for column in model_features}],
-                columns=model_features,
+            _locality = first_location_text(
+                _loc.get("area"),
+                st.session_state.get("manual_location_locality"),
+                typed_location_parts[0] if len(typed_location_parts) > 1 else None,
+                selected_property.get("area_name"),
             )
-            property_data = property_data.apply(
-                pd.to_numeric,
-                errors="coerce",
-            ).replace(
-                [float("inf"), -float("inf")],
-                pd.NA,
-            ).fillna(0.0)
-            property_data.at[0, "sqft_living"] = area
-            property_data.at[0, "bedrooms"] = bedrooms
-            property_data.at[0, "bathrooms"] = bathrooms
-            property_data.at[0, "house_age"] = age
-            property_data.at[0, "lat"] = st.session_state.selected_lat
-            property_data.at[0, "long"] = st.session_state.selected_lon
-            property_data.at[0, "location_score"] = location_score
-            if visual_analysis:
-                for column in VISUAL_COLUMNS:
-                    if column in property_data:
-                        property_data.at[0, column] = visual_analysis["features"].get(
-                            column,
-                            0.0,
-                        )
-
-            try:
-                predicted_price = float(model.predict(property_data)[0])
-                if not math.isfinite(predicted_price):
-                    raise ValueError("The model returned an invalid estimate.")
-                if visual_analysis:
-                    no_photo_data = property_data.copy()
-                    for column in VISUAL_COLUMNS:
-                        if column in no_photo_data:
-                            no_photo_data.at[0, column] = 0.0
-                    image_impact = predicted_price - float(
-                        model.predict(no_photo_data)[0]
-                    )
-            except Exception as e:
-                st.error(f"Prediction failed: {e}")
+            if not _city:
+                st.error(
+                    "Enter a city/town using Find area or the manual location form "
+                    "so an available local rate can be selected."
+                )
             else:
-                lower_bound = max(0.0, predicted_price - model_bundle["interval_error"])
-                upper_bound = predicted_price + model_bundle["interval_error"]
-                feature_contributions = []
                 try:
-                    feature_contributions = explain_xgboost_prediction(
-                        model,
-                        property_data,
-                    )
-                except (TypeError, ValueError, RuntimeError) as e:
-                    st.warning(f"Per-property feature explanations are unavailable: {e}")
-                valuation_attributes = {
-                    "Property type": asset_type,
-                    "Property ID": (
-                        normalize_property_id(source_identifier)
-                        if pd.notna(source_identifier)
-                        else "Not available"
-                    ),
-                    "Living area (sq.ft)": f"{area:,.0f}",
-                    "Bedrooms": str(bedrooms),
-                    "Bathrooms": f"{bathrooms:g}",
-                    "Age (years)": str(age),
-                    "Locality": str(selected_property.get("area_name", "Not available")),
-                    "Location score": f"{location_score}/10",
-                    "Latitude": f"{st.session_state.selected_lat:.6f}",
-                    "Longitude": f"{st.session_state.selected_lon:.6f}",
-                    "Inspection timestamp": datetime.now(timezone.utc).isoformat(
-                        timespec="seconds"
-                    ),
-                }
-                if visual_analysis:
-                    valuation_attributes["Property finish & lighting score"] = (
-                        f"{visual_analysis['features']['image_finish_score']:.1f}/5"
-                    )
-                    valuation_attributes["Photo clarity score"] = (
-                        f"{visual_analysis['quality_score']:.0f}/100"
-                    )
-                st.session_state.last_valuation = {
-                    "property_name": property_label,
-                    "predicted_value": predicted_price,
-                    "lower_bound": lower_bound,
-                    "upper_bound": upper_bound,
-                    "area_name": str(selected_property.get("area_name", "")),
-                    "latitude": float(st.session_state.selected_lat),
-                    "longitude": float(st.session_state.selected_lon),
-                    "attributes": valuation_attributes,
-                    "feature_contributions": feature_contributions,
-                    "photos": inspection_photos,
-                    "model_features": {
-                        column: float(value)
-                        for column, value in property_data.iloc[0].items()
-                    },
-                    "interval_error": float(model_bundle["interval_error"]),
-                    "visual_quality_score": (
-                        float(visual_analysis["quality_score"])
-                        if visual_analysis
+                    ensure_indian_valuation_location(_loc.get("country"))
+                    try:
+                        approved_sales = property_dataset.get_verified_sales_dataframe()
+                    except property_dataset.DatasetPersistenceError:
+                        approved_sales = pd.DataFrame()
+                    try:
+                        approved_visual_record = (
+                            property_dataset.get_approved_visual_land_model()
+                        )
+                    except property_dataset.DatasetPersistenceError as error:
+                        logger.warning(
+                            "Approved visual land model could not be loaded: %s",
+                            error,
+                            exc_info=True,
+                        )
+                        st.warning(
+                            "The approved image model could not be loaded; the "
+                            "details-only land estimate is retained."
+                        )
+                        approved_visual_record = None
+                    visual_model = (
+                        approved_visual_record["model"]
+                        if approved_visual_record
                         else None
-                    ),
-                }
-                st.session_state.pop("generated_ai_listing", None)
-                if usd_inr_rate is not None:
+                    )
+                    image_linked_sales_count = sum(
+                        str(sale.get("land_photo_ids") or "").strip()
+                        not in {"", "[]"}
+                        for sale in approved_sales.to_dict(orient="records")
+                    )
+                    land_result = estimate_land_value(
+                        city=_city,
+                        locality=_locality,
+                        plot_area_sqft=area,
+                        country=_loc.get("country") or "India",
+                        zoning=zoning,
+                        corner_plot=bool(corner_plot),
+                        road_width_ft=road_width,
+                        access_road_type=access_road_type,
+                        utilities=bool(utilities_available),
+                        topography=topography,
+                        distance_to_main_road_m=distance_to_main_road,
+                        fsi_far_ratio=fsi_far_ratio,
+                        location_score=float(location_score) if has_current_micro_score else None,
+                        visual_analysis=visual_analysis,
+                        visual_adjustment_model=visual_model,
+                    )
+                except (OSError, RuntimeError, ValueError) as error:
+                    logger.exception("Indicative land valuation failed.")
+                    st.error(_friendly_valuation_error(error, is_land=True))
+                else:
+                    st.session_state.last_land_valuation = {
+                        "property_name": property_label,
+                        "property_key": active_property_key,
+                        "inspection_timestamp": datetime.now(timezone.utc).isoformat(
+                            timespec="seconds"
+                        ),
+                        "plot_area_sqft": float(area),
+                        "frontage_width_ft": float(frontage),
+                        "road_width_ft": float(road_width),
+                        "zoning": zoning,
+                        "access_road_type": access_road_type,
+                        "topography": topography,
+                        "dimensions": (
+                            f"{float(frontage):g} ft frontage"
+                            if float(frontage) > 0
+                            else None
+                        ),
+                        "price_per_sqft": land_result["price_per_sqft"],
+                        "total_price": land_result["predicted_value"],
+                        "target_currency": "INR",
+                        "city": _city,
+                        "locality": _locality,
+                        "state": _loc.get("state", ""),
+                        "latitude": (
+                            location_coordinates[0]
+                            if location_coordinates
+                            else None
+                        ),
+                        "longitude": (
+                            location_coordinates[1]
+                            if location_coordinates
+                            else None
+                        ),
+                        "micro_location_score": (
+                            location_score if has_current_micro_score else None
+                        ),
+                        "valuation_basis": land_result["basis"],
+                        "valuation_factors": land_result["factors"],
+                        "minimum_value": land_result["lower_bound"],
+                        "maximum_value": land_result["upper_bound"],
+                        "interval_error": land_result["predicted_value"] * land_result["uncertainty_pct"] / 100,
+                        "feature_contributions": [],
+                        "model_metrics": {},
+                        "base_land_value": land_result["base_value"],
+                        "base_price_per_sqft": land_result["base_price_per_sqft"],
+                        "visual_adjustment_pct": land_result["visual_adjustment_pct"],
+                        "visual_adjustment_applied": land_result["visual_adjustment_applied"],
+                        "visual_adjustment_reason": land_result["visual_adjustment_reason"],
+                        "visual_model_validation_status": (
+                            "approved" if approved_visual_record else "not_activated"
+                        ),
+                        "visual_model_dataset_records": image_linked_sales_count,
+                        "visual_model_record_id": (
+                            approved_visual_record["model_record_id"]
+                            if approved_visual_record
+                            else None
+                        ),
+                        "visual_observations": (
+                            visual_analysis if visual_analysis else None
+                        ),
+                        "photos": inspection_photos,
+                    }
+                    st.metric(
+                        "Total Land Parcel Value (INR)",
+                        format_indian_rupees(land_result["predicted_value"]),
+                    )
+                    st.metric(
+                        "Estimated Price per sq. ft. (INR)",
+                        format_indian_rupees(land_result["price_per_sqft"]),
+                    )
+                    st.markdown("**Base and image-enhanced valuation**")
+                    st.table(
+                        pd.DataFrame(
+                            [
+                                ("Base land value", format_indian_rupees(land_result["base_value"])),
+                                ("Base price per sq. ft.", format_indian_rupees(land_result["base_price_per_sqft"])),
+                                (
+                                    "Validated image adjustment",
+                                    (
+                                        f"{land_result['visual_adjustment_pct']:+.2f}%"
+                                        if land_result["visual_adjustment_applied"]
+                                        else "0.00% (not calibrated)"
+                                    ),
+                                ),
+                                (
+                                    "Image model status",
+                                    (
+                                        "Administrator-approved production model"
+                                        if approved_visual_record
+                                        else "Not activated; image adjustment is 0%"
+                                    ),
+                                ),
+                                (
+                                    "Verified image-linked land sales",
+                                    str(image_linked_sales_count),
+                                ),
+                                ("Adjusted price per sq. ft.", format_indian_rupees(land_result["price_per_sqft"])),
+                                ("Final estimated plot value", format_indian_rupees(land_result["predicted_value"])),
+                            ],
+                            columns=["Valuation component", "INR"],
+                        )
+                    )
+                    st.caption(
+                        f"Range {format_indian_rupees(land_result['lower_bound'])} to "
+                        f"{format_indian_rupees(land_result['upper_bound'])} "
+                        f"(±{land_result['uncertainty_pct']:.0f}%) · {land_result['basis']}. "
+                        "Indicative estimate, not a registered valuation."
+                    )
+                    st.markdown("**Adjustment factors**")
+                    st.table(
+                        pd.DataFrame(
+                            [(k, f"{v:.3f}×") for k, v in land_result["factors"].items()],
+                            columns=["Factor", "Multiplier"],
+                        )
+                    )
+                    for _warning in land_result["warnings"]:
+                        st.warning(_warning)
+                    if has_current_micro_score:
+                        st.metric(
+                            "Micro-location score (OSM)",
+                            f"{location_score}/10",
+                        )
+                    else:
+                        st.caption(
+                            "Micro-location score unavailable; no location-score "
+                            "adjustment was applied."
+                        )
+        else:
+            _loc = st.session_state.get("selected_location_details") or {}
+            _city = _loc.get("city") or _loc.get("area") or ""
+            _locality = _loc.get("area") or str(selected_property.get("area_name", ""))
+            if not _city:
+                st.error("Search for the property's city or area first so a local price rate can be used.")
+            else:
+                _score = float(location_score) if has_current_micro_score else None
+                try:
+                    ensure_indian_valuation_location(_loc.get("country"))
+                    home_result = estimate_home_value(
+                        city=_city,
+                        locality=_locality,
+                        property_type=home_property_type,
+                        area_sqft=area,
+                        bedrooms=bedrooms,
+                        bathrooms=bathrooms,
+                        age_years=age,
+                        furnishing=home_furnishing,
+                        parking_spaces=home_parking,
+                        condition=home_condition,
+                        location_score=_score,
+                    )
+                except (OSError, RuntimeError, ValueError) as error:
+                    logger.exception("Indicative building valuation failed.")
+                    st.error(_friendly_valuation_error(error, is_land=False))
+                else:
+                    valuation_attributes = {
+                        "Property type": home_property_type,
+                        "Property ID": (
+                            normalize_property_id(source_identifier)
+                            if pd.notna(source_identifier)
+                            else "Not available"
+                        ),
+                        "Living area (sq.ft)": f"{area:,.0f}",
+                        "Bedrooms": str(bedrooms),
+                        "Bathrooms": f"{bathrooms:g}",
+                        "Age (years)": str(age),
+                        "Locality": _locality or str(selected_property.get("area_name", "Not available")),
+                        "Condition": home_condition,
+                        "Location score": (
+                            f"{location_score}/10"
+                            if has_current_micro_score
+                            else "Unavailable"
+                        ),
+                        "Latitude": (
+                            f"{location_coordinates[0]:.6f}"
+                            if location_coordinates
+                            else "Not provided"
+                        ),
+                        "Longitude": (
+                            f"{location_coordinates[1]:.6f}"
+                            if location_coordinates
+                            else "Not provided"
+                        ),
+                        "Inspection timestamp": datetime.now(timezone.utc).isoformat(
+                            timespec="seconds"
+                        ),
+                    }
+                    if visual_analysis:
+                        valuation_attributes["Photo clarity score"] = (
+                            f"{visual_analysis['quality_score']:.0f}/100"
+                        )
+                    st.session_state.last_valuation = {
+                        "property_name": property_label,
+                        "property_key": active_property_key,
+                        "predicted_value": float(home_result["predicted_value"]),
+                        "lower_bound": float(home_result["lower_bound"]),
+                        "upper_bound": float(home_result["upper_bound"]),
+                        "currency": "INR",
+                        "area_name": _locality,
+                        "latitude": (
+                            location_coordinates[0] if location_coordinates else None
+                        ),
+                        "longitude": (
+                            location_coordinates[1] if location_coordinates else None
+                        ),
+                        "attributes": valuation_attributes,
+                        "feature_contributions": [
+                            (name, value - 1.0)
+                            for name, value in home_result["factors"].items()
+                        ],
+                        "photos": inspection_photos,
+                        "model_features": {},
+                        "interval_error": 0.0,
+                        "visual_quality_score": (
+                            float(visual_analysis["quality_score"])
+                            if visual_analysis
+                            else None
+                        ),
+                    }
+                    st.session_state.pop("generated_ai_listing", None)
                     render_valuation_gauge(
                         st.session_state.last_valuation,
-                        usd_inr_rate,
                         key="valuation_gauge_primary",
                     )
                     st.caption(
-                        "Model output converted at 1 USD = "
-                        f"₹{usd_inr_rate:,.2f} ({exchange_rate_updated_at})."
+                        f"Basis: {home_result['basis']} · ±{home_result['uncertainty_pct']:.0f}% range · "
+                        f"{format_indian_rupees(home_result['price_per_sqft'])}/sq.ft. "
+                        "Indicative estimate, not a registered valuation."
                     )
-                else:
-                    st.error(
-                        "The prediction was calculated, but its INR value cannot be "
-                        "shown until the exchange-rate service is available."
+                    st.markdown("**How this estimate was built**")
+                    st.table(
+                        pd.DataFrame(
+                            [(k, f"{v:.3f}×") for k, v in home_result["factors"].items()],
+                            columns=["Factor", "Multiplier"],
+                        )
                     )
+                    for _warning in home_result["warnings"]:
+                        st.warning(_warning)
         if visual_analysis and asset_type == "Land":
             land_cues = visual_analysis.get("land_visual_cues", {})
             st.markdown("**Land photo analysis**")
@@ -3743,31 +4200,64 @@ with st.container(border=True):
                 f"{land_cues.get('edge_density_pct', 0.0):.1f}%",
             )
             st.caption(
-                "Image color and edge-density heuristics only; they do not detect "
-                "legal plot boundaries, soil quality, or land area. Recognized labels: "
-                + ", ".join(land_cues.get("recognized_tags", []))
+                "Local image cues are supportive evidence only; they do not detect "
+                "legal boundaries, exact area, soil quality, ownership, location, "
+                "or underground infrastructure."
+            )
+            observations = visual_analysis.get("observations", {})
+            if isinstance(observations, dict):
+                visible_rows = []
+                unknown_rows = []
+                for field, observation in observations.items():
+                    if not isinstance(observation, dict):
+                        continue
+                    value = observation.get("value")
+                    confidence = float(observation.get("confidence") or 0.0)
+                    evidence = str(observation.get("evidence") or "No evidence supplied.")
+                    if observation.get("observable") and value:
+                        visible_rows.append(
+                            (
+                                field.replace("_", " ").title(),
+                                str(value).replace("_", " ").title(),
+                                f"{confidence:.0%}",
+                                evidence,
+                            )
+                        )
+                    else:
+                        unknown_rows.append(field.replace("_", " ").title())
+                if visible_rows:
+                    st.table(
+                        pd.DataFrame(
+                            visible_rows,
+                            columns=["Characteristic", "Observation", "Confidence", "Visual evidence"],
+                        )
+                    )
+                if unknown_rows:
+                    st.caption(
+                        "Unobservable fields: " + ", ".join(sorted(set(unknown_rows)))
+                    )
+            st.info(
+                land_result["visual_adjustment_reason"]
+                if land_result["visual_adjustment_applied"]
+                else "Image analysis provided supporting observations only. "
+                "No validated image-based price adjustment is active."
             )
         elif visual_analysis:
             st.markdown("**Image insights**")
             st.write(
-                f"Likely view: {visual_analysis['room_type']} · "
-                f"Photo condition score: {visual_analysis['quality_score']:.0f}/100 · "
-                "Property finish & lighting score: "
-                f"{visual_analysis['features']['image_finish_score']:.1f}/5"
+                "Photo clarity and lighting score: "
+                f"{visual_analysis.get('quality_score', 0):.0f}/100"
             )
+            visual_labels = visual_analysis.get("key_visual_features", [])
+            if visual_labels:
+                st.caption(
+                    "General image labels (not property verification): "
+                    + ", ".join(visual_labels)
+                )
             st.caption(
-                "Recognized visual features: "
-                + ", ".join(visual_analysis["key_visual_features"])
+                "Photos do not determine property type, condition, area, or value; "
+                "the estimate uses the entered property details."
             )
-            if image_impact is not None:
-                direction = "above" if image_impact >= 0 else "below"
-                if usd_inr_rate is not None:
-                    st.caption(
-                        f"Model-estimated photo impact: {direction} the no-photo "
-                        "baseline by "
-                        f"{format_indian_rupees(abs(image_impact) * usd_inr_rate)}."
-                    )
-            st.caption("Photo condition is a lighting and sharpness heuristic, not a property inspection.")
 # ============================================================
 # RIGHT COLUMN
 # ============================================================
@@ -3782,15 +4272,27 @@ if (
     st.write("")
 
 st.write("")
+dashboard_tabs = [
+    "🏡 Nearby Properties & Land for Sale",
+    "Valuation",
+    "📸 AI Photo Analysis",
+    "AI Studio",
+    "Market Trends",
+    "Investment Calculator",
+]
+selected_home_feature = st.session_state.pop("_home_selected_feature", None)
+home_feature_tab = {
+    "🏠 AI Property Valuation": "Valuation",
+    "🌿 AI Land Valuation": "Valuation",
+    "📸 AI Property Image Analysis": "📸 AI Photo Analysis",
+    "✍️ Property Listing & Marketing": "AI Studio",
+    "🛠️ Renovation Cost Estimator": "AI Studio",
+    "📄 Property Reports": "Valuation",
+}
+default_dashboard_tab = home_feature_tab.get(selected_home_feature)
 nearby_tab, report_tab, photo_analysis_tab, ai_studio_tab, market_tab, investment_tab = st.tabs(
-    [
-        "🏡 Nearby Properties & Land for Sale",
-        "Valuation",
-        "📸 AI Photo Analysis",
-        "AI Studio",
-        "Market Trends",
-        "Investment Calculator",
-    ]
+    dashboard_tabs,
+    default=default_dashboard_tab,
 )
 
 with nearby_tab:
@@ -3804,8 +4306,9 @@ with nearby_tab:
         ]
     )
 
-    nearby_latitude = float(st.session_state.selected_lat)
-    nearby_longitude = float(st.session_state.selected_lon)
+    nearby_coordinates = get_valid_selected_coordinates()
+    nearby_latitude = nearby_coordinates[0] if nearby_coordinates else None
+    nearby_longitude = nearby_coordinates[1] if nearby_coordinates else None
     nearby_location_name = str(
         st.session_state.get("selected_location_label")
         or st.session_state.get("location_query")
@@ -3903,13 +4406,21 @@ with broker_subtab:
         broker_search_longitude = nearby_longitude
         st.caption(f"Search center: {nearby_location_name}.")
 
-    from broker_portal_ui import render_broker_listings_in_dashboard
-    render_broker_listings_in_dashboard(
-        target_lat=broker_search_latitude,
-        target_lon=broker_search_longitude,
-        radius_km=radius_km,
-        usd_inr_rate=usd_inr_rate,
-    )
+    if broker_search_latitude is None or broker_search_longitude is None:
+        st.info(
+            "Nearby broker listings require coordinates. Add latitude and "
+            "longitude in the manual location form; land valuation can still "
+            "use the entered city and locality."
+        )
+    else:
+        from broker_portal_ui import render_broker_listings_in_dashboard
+
+        render_broker_listings_in_dashboard(
+            target_lat=broker_search_latitude,
+            target_lon=broker_search_longitude,
+            radius_km=radius_km,
+            usd_inr_rate=usd_inr_rate,
+        )
 
 with dataset_tab:
     st.caption(
@@ -3917,13 +4428,28 @@ with dataset_tab:
         "These are not verified active listings or live market offers."
     )
     try:
-        all_nearby_records = nearby_property_records(
-            data,
-            land_df,
-            nearby_latitude,
-            nearby_longitude,
-            usd_inr_rate,
-        )
+        if nearby_coordinates is None:
+            all_nearby_records = pd.DataFrame(
+                columns=[
+                    "asset_type",
+                    "property_id",
+                    "area_name",
+                    "distance_km",
+                    "plot_area_sqft",
+                    "total_price_inr",
+                    "price_per_sqft_inr",
+                    "record",
+                    "frontage_width_ft",
+                ]
+            )
+        else:
+            all_nearby_records = nearby_property_records(
+                data,
+                land_df,
+                nearby_latitude,
+                nearby_longitude,
+                usd_inr_rate,
+            )
     except (TypeError, ValueError, OverflowError) as error:
         st.error(f"Could not search nearby local records: {error}")
     else:
@@ -4069,14 +4595,8 @@ with dataset_tab:
                 current_total_inr = None
                 current_area_sqft = float(area)
                 current_value = st.session_state.get("last_valuation")
-                if (
-                    asset_type == "Home"
-                    and current_value
-                    and usd_inr_rate is not None
-                ):
-                    current_total_inr = (
-                        float(current_value["predicted_value"]) * usd_inr_rate
-                    )
+                if asset_type == "Home" and current_value:
+                    current_total_inr = float(current_value["predicted_value"])
                     current_area_sqft = float(
                         str(
                             current_value["attributes"].get(
@@ -4208,82 +4728,82 @@ with dataset_tab:
                 key="load_nearby_listing",
             )
 
+    st.divider()
+    from sale_submission_ui import render_sale_submission_ui
+
+    render_sale_submission_ui(st.session_state.get("auth_user"))
+
 with report_tab:
     st.subheader("Valuation report and locality amenities")
     last_valuation = st.session_state.get("last_valuation")
     if last_valuation:
-        if usd_inr_rate is None:
-            st.error("INR conversion is unavailable; the exchange-rate service failed.")
-        else:
-            render_valuation_gauge(
-                last_valuation,
-                usd_inr_rate,
-                key="valuation_gauge_report",
-            )
+        render_valuation_gauge(
+            last_valuation,
+            key="valuation_gauge_report",
+        )
         finish_score = last_valuation["attributes"].get(
             "Property finish & lighting score"
         )
         if finish_score:
             st.metric("Property finish & lighting score", finish_score)
-        if usd_inr_rate is not None:
-            try:
-                summary_pdf = generate_valuation_summary_pdf(
-                    property_name=last_valuation["property_name"],
-                    predicted_value=last_valuation["predicted_value"],
-                    lower_bound=last_valuation["lower_bound"],
-                    upper_bound=last_valuation["upper_bound"],
-                    attributes=last_valuation["attributes"],
-                    latitude=last_valuation["latitude"],
-                    longitude=last_valuation["longitude"],
-                    exchange_rate=usd_inr_rate,
-                    inspection_timestamp=last_valuation["attributes"][
-                        "Inspection timestamp"
-                    ],
-                    photo_quality_summary=last_valuation["attributes"].get(
-                        "Photo clarity score",
-                        "No photo analysis",
-                    ),
-                    location_score=last_valuation["attributes"].get(
-                        "Location score",
-                        "Not available",
-                    ),
-                )
-            except Exception as error:
-                st.error(f"Could not generate the PDF valuation summary: {error}")
-            else:
-                st.download_button(
-                    "Download Valuation Report",
-                    data=summary_pdf,
-                    file_name="ai-estate-valuation-summary.pdf",
-                    mime="application/pdf",
-                    key="valuation_summary_download",
-                )
+        try:
+            summary_pdf = generate_valuation_summary_pdf(
+                property_name=last_valuation["property_name"],
+                predicted_value=last_valuation["predicted_value"],
+                lower_bound=last_valuation["lower_bound"],
+                upper_bound=last_valuation["upper_bound"],
+                attributes=last_valuation["attributes"],
+                latitude=last_valuation["latitude"],
+                longitude=last_valuation["longitude"],
+                exchange_rate=None,
+                inspection_timestamp=last_valuation["attributes"][
+                    "Inspection timestamp"
+                ],
+                photo_quality_summary=last_valuation["attributes"].get(
+                    "Photo clarity score",
+                    "No photo analysis",
+                ),
+                location_score=last_valuation["attributes"].get(
+                    "Location score",
+                    "Not available",
+                ),
+            )
+        except Exception as error:
+            st.error(f"Could not generate the PDF valuation summary: {error}")
+        else:
+            st.download_button(
+                "Download Valuation Report",
+                data=summary_pdf,
+                file_name="ai-estate-valuation-summary.pdf",
+                mime="application/pdf",
+                key="valuation_summary_download",
+            )
 
-            try:
-                valuation_pdf = generate_valuation_pdf(
-                    property_name=last_valuation["property_name"],
-                    predicted_value=last_valuation["predicted_value"],
-                    lower_bound=last_valuation["lower_bound"],
-                    upper_bound=last_valuation["upper_bound"],
-                    attributes=last_valuation["attributes"],
-                    area_name=last_valuation["area_name"],
-                    latitude=last_valuation["latitude"],
-                    longitude=last_valuation["longitude"],
-                    feature_contributions=last_valuation["feature_contributions"],
-                    photos=last_valuation["photos"],
-                    exchange_rate=usd_inr_rate,
-                    exchange_rate_updated_at=exchange_rate_updated_at,
-                )
-            except Exception as error:
-                st.error(f"Could not generate the valuation PDF: {error}")
-            else:
-                st.download_button(
-                    "Download detailed valuation report (PDF)",
-                    data=valuation_pdf,
-                    file_name="ai-estate-valuation-report.pdf",
-                    mime="application/pdf",
-                    key="valuation_report_download",
-                )
+        try:
+            valuation_pdf = generate_valuation_pdf(
+                property_name=last_valuation["property_name"],
+                predicted_value=last_valuation["predicted_value"],
+                lower_bound=last_valuation["lower_bound"],
+                upper_bound=last_valuation["upper_bound"],
+                attributes=last_valuation["attributes"],
+                area_name=last_valuation["area_name"],
+                latitude=last_valuation["latitude"],
+                longitude=last_valuation["longitude"],
+                feature_contributions=last_valuation["feature_contributions"],
+                photos=last_valuation["photos"],
+                exchange_rate=None,
+                exchange_rate_updated_at=None,
+            )
+        except Exception as error:
+            st.error(f"Could not generate the valuation PDF: {error}")
+        else:
+            st.download_button(
+                "Download detailed valuation report (PDF)",
+                data=valuation_pdf,
+                file_name="ai-estate-valuation-report.pdf",
+                mime="application/pdf",
+                key="valuation_report_download",
+            )
     else:
         st.info("Run a property valuation to generate its report and explanations.")
 
@@ -4346,58 +4866,232 @@ with report_tab:
                     "Land TreeSHAP contributions in INR are unavailable until "
                     "the exchange-rate service responds."
                 )
+        land_pdf_attributes = {
+            "Property type": last_land_valuation.get("zoning"),
+            "Plot area (sq.ft)": last_land_valuation.get("plot_area_sqft"),
+            "Frontage (ft)": last_land_valuation.get("frontage_width_ft"),
+            "Road width (ft)": last_land_valuation.get("road_width_ft"),
+            "Access road": last_land_valuation.get("access_road_type"),
+            "Topography": last_land_valuation.get("topography"),
+            "Base land value (INR)": last_land_valuation.get("base_land_value"),
+            "Base rate (INR/sq.ft)": last_land_valuation.get("base_price_per_sqft"),
+            "Image adjustment (%)": last_land_valuation.get("visual_adjustment_pct"),
+            "Final value (INR)": last_land_valuation.get("total_price"),
+            "Minimum value (INR)": last_land_valuation.get("minimum_value"),
+            "Maximum value (INR)": last_land_valuation.get("maximum_value"),
+            "Locality": last_land_valuation.get("locality"),
+            "City": last_land_valuation.get("city"),
+            "State": last_land_valuation.get("state"),
+        }
+        try:
+            land_summary_pdf = generate_valuation_summary_pdf(
+                property_name=str(
+                    last_land_valuation.get("property_name") or "Land property"
+                ),
+                predicted_value=last_land_valuation.get("total_price"),
+                lower_bound=last_land_valuation.get("minimum_value"),
+                upper_bound=last_land_valuation.get("maximum_value"),
+                attributes={
+                    key: str(value) if value is not None else "Not available"
+                    for key, value in land_pdf_attributes.items()
+                },
+                latitude=last_land_valuation.get("latitude"),
+                longitude=last_land_valuation.get("longitude"),
+                exchange_rate=None,
+                inspection_timestamp=last_land_valuation.get(
+                    "inspection_timestamp",
+                    "Not available",
+                ),
+            )
+        except (OSError, TypeError, ValueError, RuntimeError) as error:
+            st.error(f"Could not generate the land valuation summary PDF: {error}")
+        else:
+            st.download_button(
+                "Download Land Valuation Summary (PDF)",
+                data=land_summary_pdf,
+                file_name="ai-estate-land-valuation-summary.pdf",
+                mime="application/pdf",
+                key="land_valuation_summary_download",
+            )
+        try:
+            land_report_pdf = generate_valuation_pdf(
+                property_name=str(
+                    last_land_valuation.get("property_name") or "Land property"
+                ),
+                predicted_value=last_land_valuation.get("total_price"),
+                lower_bound=last_land_valuation.get("minimum_value"),
+                upper_bound=last_land_valuation.get("maximum_value"),
+                attributes={
+                    key: str(value) if value is not None else "Not available"
+                    for key, value in land_pdf_attributes.items()
+                },
+                area_name=str(last_land_valuation.get("locality") or ""),
+                latitude=last_land_valuation.get("latitude"),
+                longitude=last_land_valuation.get("longitude"),
+                feature_contributions=[],
+                photos=last_land_valuation.get("photos", []),
+            )
+        except (OSError, TypeError, ValueError, RuntimeError) as error:
+            st.error(f"Could not generate the land valuation PDF: {error}")
+        else:
+            st.download_button(
+                "Download Land Valuation Report (PDF)",
+                data=land_report_pdf,
+                file_name="ai-estate-land-valuation-report.pdf",
+                mime="application/pdf",
+                key="land_valuation_report_download",
+            )
 
 with photo_analysis_tab:
     from photo_analyzer import render_photo_analysis_ui
-    render_photo_analysis_ui()
+    import property_dataset
+    from price_model import MODEL_PATH, TrainingDataError, load_or_train_model
+
+    try:
+        property_dataset.initialize_dataset_store()
+        photo_approved_sales = property_dataset.get_verified_sales_dataframe()
+        photo_dataset_status = property_dataset.get_dataset_dashboard()
+        photo_valuation_bundle = None
+        if photo_dataset_status["ready"]:
+            photo_valuation_bundle = load_or_train_model(
+                photo_approved_sales,
+                model_path=MODEL_PATH,
+            )
+    except (
+        OSError,
+        TrainingDataError,
+        ValueError,
+        TypeError,
+        EOFError,
+        RuntimeError,
+        ImportError,
+        AttributeError,
+        property_dataset.DatasetPersistenceError,
+    ) as error:
+        st.error(f"Could not load the verified-sale photo valuation model: {error}")
+        render_photo_analysis_ui()
+    else:
+        render_photo_analysis_ui(
+            photo_valuation_bundle,
+            verified_sales=photo_approved_sales,
+        )
 
 with ai_studio_tab:
     st.subheader("AI property listing & renovation studio")
     last_valuation = st.session_state.get("last_valuation")
-    if not last_valuation:
-        st.info("Run a home valuation first to prepare listing copy and renovation scenarios.")
+    last_land_valuation = st.session_state.get("last_land_valuation")
+    if not last_valuation and not last_land_valuation:
+        st.info("Run a property or land valuation first to prepare listing copy.")
     else:
-        listing_attributes = last_valuation["attributes"]
+        if last_valuation:
+            listing_attributes = last_valuation["attributes"]
+            marketing_inputs = {
+                "property_type": listing_attributes.get("Property type"),
+                "property_name": last_valuation.get("property_name"),
+                "living_area_sqft": listing_attributes.get("Living area (sq.ft)"),
+                "bedrooms": listing_attributes.get("Bedrooms"),
+                "bathrooms": listing_attributes.get("Bathrooms"),
+                "age_years": listing_attributes.get("Age (years)"),
+                "locality": listing_attributes.get("Locality"),
+                "city": last_valuation.get("city") or listing_attributes.get("City"),
+                "price_inr": last_valuation.get("predicted_value"),
+                "price_per_sqft_inr": last_valuation.get("price_per_sqft"),
+                "dimensions": listing_attributes.get("Dimensions"),
+                "facing": listing_attributes.get("Facing"),
+                "visual_quality_score": last_valuation.get("visual_quality_score"),
+                "finish_lighting_score": listing_attributes.get(
+                    "Property finish & lighting score"
+                ),
+                "location_score": listing_attributes.get("Location score"),
+            }
+        else:
+            zoning_type = str(last_land_valuation.get("zoning") or "").casefold()
+            detected_category = (
+                "Agricultural land"
+                if "agricultural" in zoning_type
+                else "Commercial plot"
+                if "commercial" in zoning_type
+                else "Industrial property"
+                if "industrial" in zoning_type
+                else "Residential vacant plot"
+            )
+            listing_attributes = {
+                "Property type": detected_category,
+                "Locality": last_land_valuation.get("locality"),
+                "Plot area (sq.ft)": last_land_valuation.get("plot_area_sqft"),
+                "Frontage (ft)": last_land_valuation.get("frontage_width_ft"),
+                "Road width (ft)": last_land_valuation.get("road_width_ft"),
+                "Zoning": last_land_valuation.get("zoning"),
+                "Access road": last_land_valuation.get("access_road_type"),
+                "Topography": last_land_valuation.get("topography"),
+            }
+            marketing_inputs = {
+                **listing_attributes,
+                "property_type": detected_category,
+                "city": last_land_valuation.get("city"),
+                "price_inr": last_land_valuation.get("total_price"),
+                "price_per_sqft_inr": last_land_valuation.get("price_per_sqft"),
+                "dimensions": last_land_valuation.get("dimensions"),
+            }
         st.markdown("#### Listing & marketing copy")
         st.caption(
             "Uses the configured OpenAI API only after you click generate. "
             "Property details below are sent to that API; no photo is sent."
         )
-        if listing_attributes.get("Property type") != "Home":
-            st.info("Marketing copy is currently configured for residential homes.")
-        else:
-            if st.button(
-                "Generate property listing",
-                type="primary",
-                key="generate_ai_listing",
-            ):
-                st.session_state.pop("generated_ai_listing", None)
-                listing_inputs = {
-                    "living_area_sqft": listing_attributes.get("Living area (sq.ft)"),
-                    "bedrooms": listing_attributes.get("Bedrooms"),
-                    "bathrooms": listing_attributes.get("Bathrooms"),
-                    "age_years": listing_attributes.get("Age (years)"),
-                    "locality": listing_attributes.get("Locality"),
-                    "visual_quality_score": last_valuation.get("visual_quality_score"),
-                    "finish_lighting_score": listing_attributes.get(
-                        "Property finish & lighting score"
-                    ),
-                    "location_score": listing_attributes.get("Location score"),
-                }
-                try:
-                    generated_listing = generate_property_listing(listing_inputs)
-                except (RuntimeError, ValueError) as error:
-                    st.error(f"Could not generate listing copy: {error}")
-                else:
-                    st.session_state.generated_ai_listing = generated_listing
-            generated_listing = st.session_state.get("generated_ai_listing")
-            if generated_listing:
-                st.markdown(f"### {generated_listing['headline']}")
-                st.markdown("**Key features**")
-                for feature in generated_listing["key_features"]:
-                    st.markdown(f"- {feature}")
-                st.markdown("**Property description**")
-                st.write(generated_listing["description"])
+        default_marketing_category = str(
+            marketing_inputs.get("property_type") or "Apartment"
+        )
+        marketing_categories = [
+            "Independent house",
+            "Apartment / flat",
+            "Residential vacant plot",
+            "Commercial plot",
+            "Commercial building",
+            "Agricultural land",
+            "Shop / office",
+            "Industrial property",
+        ]
+        category_aliases = {
+            "Independent House": "Independent house",
+            "Apartment": "Apartment / flat",
+            "Villa": "Independent house",
+        }
+        default_marketing_category = category_aliases.get(
+            default_marketing_category,
+            default_marketing_category,
+        )
+        if default_marketing_category not in marketing_categories:
+            default_marketing_category = "Apartment / flat"
+        marketing_category = st.selectbox(
+            "Property category for marketing",
+            marketing_categories,
+            index=marketing_categories.index(default_marketing_category),
+            key="ai_marketing_category",
+        )
+        marketing_inputs["property_type"] = marketing_category
+        if st.button(
+            "Generate property listing",
+            type="primary",
+            key="generate_ai_listing",
+        ):
+            st.session_state.pop("generated_ai_listing", None)
+            try:
+                generated_listing = generate_property_listing(marketing_inputs)
+            except (RuntimeError, ValueError) as error:
+                st.error(f"Could not generate listing copy: {error}")
+            else:
+                st.session_state.generated_ai_listing = generated_listing
+        generated_listing = st.session_state.get("generated_ai_listing")
+        if generated_listing:
+            st.markdown(f"### {generated_listing['title']}")
+            st.markdown(f"**{generated_listing['headline']}**")
+            st.markdown("**Key features**")
+            for feature in generated_listing["key_features"]:
+                st.markdown(f"- {feature}")
+            st.markdown("**Professional property description**")
+            st.write(generated_listing["description"])
+            st.markdown("**Social media advertisement**")
+            st.write(generated_listing["social_media_ad"])
 
         st.divider()
         st.markdown("#### Renovation what-if simulator")
@@ -4417,12 +5111,13 @@ with ai_studio_tab:
         )
         if not upgrades:
             st.info("Choose upgrades to re-run the valuation model and estimate ROI.")
+        elif not last_valuation or not last_valuation.get("model_features"):
+            st.info(
+                "The renovation simulator requires a residential valuation with "
+                "a compatible active model."
+            )
         elif usd_inr_rate is None:
             st.error("Renovation ROI needs the current USD-to-INR rate.")
-        elif not last_valuation.get("model_features"):
-            st.info("Run a fresh home valuation to attach model inputs for this scenario.")
-        elif listing_attributes.get("Property type") != "Home":
-            st.info("The renovation simulator applies to the residential home model.")
         else:
             living_area = float(last_valuation["model_features"].get("sqft_living", 0))
             scenario_features = dict(last_valuation["model_features"])
@@ -4469,8 +5164,9 @@ with ai_studio_tab:
                 total_cost_low = sum(cost[0] for cost in cost_ranges)
                 total_cost_high = sum(cost[1] for cost in cost_ranges)
                 value_bump_inr = (
-                    scenario_value - float(last_valuation["predicted_value"])
-                ) * usd_inr_rate
+                    scenario_value * usd_inr_rate
+                    - float(last_valuation["predicted_value"])
+                )
                 roi_at_high_cost = (
                     (value_bump_inr - total_cost_high) / total_cost_high * 100
                     if total_cost_high > 0
@@ -4535,24 +5231,32 @@ with report_tab:
         "Searches up to 1.5 km from the selected map coordinates. Scores reflect "
         "the nearest mapped feature only and depend on OSM coverage."
     )
-    amenity_latitude = float(st.session_state.selected_lat)
-    amenity_longitude = float(st.session_state.selected_lon)
-    if st.button("Check nearby amenities", key="check_nearby_amenities"):
-        try:
-            amenity_results = cached_nearby_amenities(
-                amenity_latitude,
-                amenity_longitude,
-            )
-        except (RuntimeError, ValueError) as error:
-            st.error(str(error))
-        else:
-            st.session_state.amenity_lookup = {
-                "latitude": amenity_latitude,
-                "longitude": amenity_longitude,
-                "results": amenity_results,
-            }
+    amenity_coordinates = get_valid_selected_coordinates()
+    if amenity_coordinates is None:
+        st.info("Nearby amenities are unavailable without valid coordinates.")
+        amenity_latitude = amenity_longitude = None
+    else:
+        amenity_latitude, amenity_longitude = amenity_coordinates
+        if st.button("Check nearby amenities", key="check_nearby_amenities"):
+            try:
+                amenity_results = cached_nearby_amenities(
+                    amenity_latitude,
+                    amenity_longitude,
+                )
+            except (RuntimeError, ValueError) as error:
+                st.warning(
+                    "Live nearby amenity information is unavailable: " + str(error)
+                )
+            else:
+                st.session_state.amenity_lookup = {
+                    "latitude": amenity_latitude,
+                    "longitude": amenity_longitude,
+                    "results": amenity_results,
+                }
     amenity_lookup = st.session_state.get("amenity_lookup")
     if (
+        amenity_coordinates is not None
+        and
         amenity_lookup
         and amenity_lookup["latitude"] == amenity_latitude
         and amenity_lookup["longitude"] == amenity_longitude
@@ -4583,6 +5287,11 @@ with report_tab:
         "market transactions."
     )
     comparable_valuation = st.session_state.get("last_valuation")
+    if (
+        comparable_valuation
+        and comparable_valuation.get("property_key") != active_property_key
+    ):
+        comparable_valuation = None
     comparable_attributes = (
         comparable_valuation.get("attributes", {})
         if comparable_valuation
@@ -4608,34 +5317,71 @@ with report_tab:
                 comparable_attributes.get("Age (years)", age)
             ),
         }
-        comparable_latitude = float(
-            comparable_valuation.get("latitude", amenity_latitude)
+        valuation_coordinates = (
+            (
+                comparable_valuation.get("latitude"),
+                comparable_valuation.get("longitude"),
+            )
             if comparable_valuation
-            else amenity_latitude
+            and comparable_valuation.get("property_key") == active_property_key
+            else (None, None)
         )
-        comparable_longitude = float(
-            comparable_valuation.get("longitude", amenity_longitude)
-            if comparable_valuation
-            else amenity_longitude
+        comparable_coordinates = (
+            valuation_coordinates
+            if get_valid_selected_coordinates() is None
+            and _coordinate_or_none(valuation_coordinates[0]) is not None
+            and _coordinate_or_none(valuation_coordinates[1], longitude=True) is not None
+            else get_valid_selected_coordinates()
         )
+        if comparable_coordinates is None:
+            raise ValueError("No property-specific coordinates are available.")
+        comparable_latitude, comparable_longitude = comparable_coordinates
     except (TypeError, ValueError, OverflowError) as error:
-        st.error(f"Could not read the current property features for comparisons: {error}")
+        if amenity_coordinates is None:
+            st.info(
+                "Nearby historical comparables are unavailable without "
+                "coordinates; this does not affect plot valuation."
+            )
+        else:
+            st.error(
+                f"Could not read the current property features for comparisons: {error}"
+            )
     else:
         excluded_property_id = comparable_attributes.get("Property ID")
         if excluded_property_id == "Not available":
             excluded_property_id = None
         try:
-            comparables = nearest_historical_comparables(
-                source_data,
-                comparable_latitude,
-                comparable_longitude,
-                living_area=comparable_features["living_area"],
-                bedrooms=comparable_features["bedrooms"],
-                bathrooms=comparable_features["bathrooms"],
-                age=comparable_features["age"],
-                excluded_property_id=excluded_property_id,
+            verified_sales = property_dataset.get_verified_sales_dataframe()
+            comparable_type = (
+                (
+                    "Agricultural land"
+                    if "agricultural" in str(zoning).casefold()
+                    else "Commercial plot"
+                    if "commercial" in str(zoning).casefold()
+                    else "Industrial plot"
+                    if "industrial" in str(zoning).casefold()
+                    else "Residential Plot"
+                )
+                if asset_type == "Land"
+                else home_property_type
             )
-        except ValueError as error:
+            target_area = (
+                area
+                if asset_type == "Land"
+                else comparable_features["living_area"]
+            )
+            comparables = nearby_verified_sales(
+                verified_sales,
+                latitude=comparable_latitude,
+                longitude=comparable_longitude,
+                property_type=comparable_type,
+                area_sqft=target_area,
+                radius_m=2000,
+            )
+        except (
+            ValueError,
+            property_dataset.DatasetPersistenceError,
+        ) as error:
             st.error(f"Could not prepare historical comparables: {error}")
         else:
             if comparables.empty:
@@ -4647,54 +5393,32 @@ with report_tab:
                 comp_columns = st.columns(len(comparables))
                 for index, (_, comparable) in enumerate(comparables.iterrows()):
                     with comp_columns[index].container(border=True):
-                        property_id = normalize_property_id(comparable["id"])
-                        st.markdown(f"**Comparable {index + 1} · {property_id}**")
-                        st.metric(
-                            "Similarity",
-                            f"{comparable['similarity_score']:.0f}%",
+                        st.markdown(
+                            f"**Verified sale {index + 1} · "
+                            f"{comparable['Property Type']}**"
                         )
                         st.metric(
-                            "Recorded sale price (USD)",
-                            f"${comparable['price']:,.0f}",
+                            "Recorded sale price (INR)",
+                            format_indian_rupees(
+                                comparable["Verified Price (INR)"]
+                            ),
                         )
-                        if usd_inr_rate is not None:
-                            st.caption(
-                                "Converted: "
-                                + format_indian_rupees(
-                                    comparable["price"] * usd_inr_rate
-                                )
-                            )
+                        st.metric(
+                            "Area",
+                            f"{comparable['Area (sq.ft.)']:,.0f} sq.ft",
+                        )
                         st.metric(
                             "Distance",
-                            f"{comparable['distance_m'] / 1000:.2f} km",
-                        )
-                        st.metric(
-                            "Living area",
-                            f"{comparable['sqft_living']:,.0f} sq.ft",
+                            f"{comparable['Distance (m)'] / 1000:.2f} km",
                         )
                         st.caption(
-                            f"{comparable.get('area_name', 'Local record')}"
+                            f"{comparable['Locality']} · {comparable['Sale Date']}"
                         )
-
-                if usd_inr_rate is None:
-                    st.warning(
-                        "The USD-to-INR service is unavailable; comparable prices "
-                        "are shown in their recorded USD currency."
-                    )
-                else:
-                    comps_map = make_comparables_map(
-                        comparables,
-                        comparable_latitude,
-                        comparable_longitude,
-                        usd_inr_rate,
-                    )
-                    st_folium(
-                        comps_map,
-                        height=420,
-                        use_container_width=True,
-                        returned_objects=[],
-                        key="historical_comparables_map",
-                    )
+                st.caption(
+                    "Only administrator-approved completed sales with recorded "
+                    "coordinates are shown. Search radius is 2 km; no demo rows, "
+                    "approximate pins, or unverified listings are substituted."
+                )
 
 with market_tab:
     st.subheader("Historical dataset snapshot")
@@ -4768,8 +5492,6 @@ with investment_tab:
     last_valuation = st.session_state.get("last_valuation")
     if not last_valuation:
         st.info("Run a property valuation first; ROI estimates use its predicted value.")
-    elif usd_inr_rate is None:
-        st.error("INR investment estimates are unavailable without the exchange rate.")
     else:
         st.caption(
             "Planning scenario only. Adjust the assumptions; projected rent is "
@@ -4834,7 +5556,7 @@ with investment_tab:
                 down_payment_pct=float(down_payment_pct),
                 annual_interest_pct=float(annual_interest_pct),
                 loan_term_years=int(loan_term_years),
-                monthly_maintenance=float(monthly_maintenance) / usd_inr_rate,
+                monthly_maintenance=float(monthly_maintenance),
             )
             cash_flow_projection = project_investment_cash_flows(
                 property_value=float(last_valuation["predicted_value"]),
@@ -4843,7 +5565,7 @@ with investment_tab:
                 annual_interest_pct=float(annual_interest_pct),
                 loan_term_years=int(loan_term_years),
                 annual_appreciation_pct=float(annual_appreciation),
-                monthly_maintenance=float(monthly_maintenance) / usd_inr_rate,
+                monthly_maintenance=float(monthly_maintenance),
             )
         except ValueError as error:
             st.error(f"Could not calculate investment estimates: {error}")
@@ -4851,12 +5573,12 @@ with investment_tab:
             metric_columns = st.columns(3)
             metric_columns[0].metric(
                 "Estimated monthly rent",
-                format_indian_rupees(investment_metrics["monthly_rent"] * usd_inr_rate),
+                format_indian_rupees(investment_metrics["monthly_rent"]),
             )
             metric_columns[1].metric(
                 "Annual gross rental income",
                 format_indian_rupees(
-                    investment_metrics["annual_gross_rent"] * usd_inr_rate
+                    investment_metrics["annual_gross_rent"]
                 ),
             )
             metric_columns[2].metric(
@@ -4867,25 +5589,25 @@ with investment_tab:
             detail_columns[0].metric(
                 "Estimated monthly mortgage",
                 format_indian_rupees(
-                    investment_metrics["monthly_mortgage"] * usd_inr_rate
+                    investment_metrics["monthly_mortgage"]
                 ),
             )
             detail_columns[1].metric(
                 "Monthly cash flow after loan & maintenance",
                 format_indian_rupees(
-                    investment_metrics["monthly_cash_flow"] * usd_inr_rate
+                    investment_metrics["monthly_cash_flow"]
                 ),
             )
             detail_columns[2].metric(
                 "Down payment",
                 format_indian_rupees(
-                    investment_metrics["down_payment"] * usd_inr_rate
+                    investment_metrics["down_payment"]
                 ),
             )
             st.caption(
                 "Cap rate = (annual gross rent − annual maintenance) ÷ property "
-                "value. Amounts are displayed in INR using the published USD-to-INR "
-                "rate. Mortgage payments exclude taxes, insurance, fees, vacancy, "
+                "value. Amounts are calculated directly in INR. Mortgage payments "
+                "exclude taxes, insurance, fees, vacancy, "
                 "and other operating costs; actual financing and rent will vary."
             )
             st.markdown("**10-year cash flow and equity projection**")
@@ -4914,7 +5636,6 @@ with investment_tab:
                 column for column in projection_table.columns
                 if column.endswith("(INR)")
             ]
-            projection_table[currency_columns] *= usd_inr_rate
             st.dataframe(
                 projection_table.style.format(
                     {

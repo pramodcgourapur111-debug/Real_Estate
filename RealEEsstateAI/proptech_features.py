@@ -4,16 +4,25 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
+from email.utils import parsedate_to_datetime
 from io import BytesIO
 from html import escape as html_escape
+from http.client import HTTPSConnection, HTTPException
 import json
+import logging
 import math
+from collections import OrderedDict
+from functools import lru_cache
+from threading import Lock
+from time import monotonic, sleep
 from typing import Any
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 
 import pandas as pd
+from geopy.exc import GeocoderServiceError, GeocoderTimedOut, GeocoderUnavailable
+from geopy.geocoders import Nominatim
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER
 from reportlab.lib.pagesizes import letter
@@ -30,6 +39,17 @@ from reportlab.platypus import (
 )
 from reportlab.pdfgen import canvas as pdf_canvas
 from xgboost import DMatrix
+from pdf_formatting import (
+    NOT_AVAILABLE,
+    format_currency,
+    format_date,
+    format_number,
+    format_percent,
+    numeric_value,
+)
+
+
+logger = logging.getLogger(__name__)
 
 
 AMENITY_CATEGORIES = {
@@ -56,6 +76,19 @@ AMENITY_CATEGORIES = {
         '[highway~"^(footway|pedestrian|path)$"]'
     ),
 }
+OVERPASS_ENDPOINTS = (
+    "https://overpass-api.de/api/interpreter",
+    "https://overpass.kumi.systems/api/interpreter",
+)
+OVERPASS_CONNECT_TIMEOUT = 4
+OVERPASS_READ_TIMEOUT = 12
+OVERPASS_RETRIES_PER_ENDPOINT = 1
+_AMENITY_CACHE_TTL_SECONDS = 6 * 60 * 60
+_AMENITY_CACHE_MAX_ENTRIES = 256
+_amenity_cache: OrderedDict[
+    tuple[float, float, int], tuple[float, dict[str, dict[str, float | int | None]]]
+] = OrderedDict()
+_amenity_cache_lock = Lock()
 
 
 def fetch_usd_inr_rate() -> tuple[float, str]:
@@ -83,6 +116,65 @@ def fetch_usd_inr_rate() -> tuple[float, str]:
     if not math.isfinite(rate) or rate <= 0:
         raise RuntimeError("The exchange-rate service returned a non-positive USD-to-INR rate.")
     return rate, updated_at
+
+
+@lru_cache(maxsize=256)
+def _cached_geocode_property_address(
+    address: str,
+) -> tuple[float, float, str, dict[str, Any]] | None:
+    geolocator = Nominatim(
+        user_agent="ai_estate_property_valuation",
+        timeout=10,
+    )
+    last_error: Exception | None = None
+    for attempt in range(3):
+        try:
+            result = geolocator.geocode(address, exactly_one=True, timeout=10)
+        except (GeocoderTimedOut, GeocoderUnavailable, GeocoderServiceError) as error:
+            last_error = error
+            if attempt < 2:
+                sleep(0.25 * (attempt + 1))
+                continue
+            raise RuntimeError(f"Address geocoding failed: {error}") from error
+        if result is None:
+            return None
+        try:
+            latitude = float(result.latitude)
+            longitude = float(result.longitude)
+        except (TypeError, ValueError, OverflowError) as error:
+            raise RuntimeError("Address geocoder returned invalid coordinates.") from error
+        if (
+            not math.isfinite(latitude)
+            or not math.isfinite(longitude)
+            or not -90 <= latitude <= 90
+            or not -180 <= longitude <= 180
+        ):
+            raise RuntimeError("Address geocoder returned coordinates outside valid ranges.")
+        raw_result = getattr(result, "raw", None)
+        raw_address = (
+            raw_result.get("address", {})
+            if isinstance(raw_result, dict)
+            else {}
+        )
+        return (
+            latitude,
+            longitude,
+            str(result.address),
+            raw_address if isinstance(raw_address, dict) else {},
+        )
+    if last_error is not None:
+        raise RuntimeError(f"Address geocoding failed: {last_error}") from last_error
+    return None
+
+
+def geocode_property_address(
+    address: str,
+) -> tuple[float, float, str, dict[str, Any]] | None:
+    """Resolve the supplied address to its own geocoded point, never a city center."""
+    normalized_address = " ".join(str(address or "").split())
+    if not normalized_address:
+        raise ValueError("Enter a property address or locality to search.")
+    return _cached_geocode_property_address(normalized_address)
 
 
 def format_indian_rupees(amount: float) -> str:
@@ -268,6 +360,11 @@ def fetch_nearby_amenities(
     radius_m: int = 1500,
 ) -> dict[str, dict[str, float | int | None]]:
     """Query Overpass and score nearby amenities by count and nearest distance."""
+    try:
+        latitude = float(latitude)
+        longitude = float(longitude)
+    except (TypeError, ValueError, OverflowError) as error:
+        raise ValueError("Latitude and longitude must be numeric coordinates.") from error
     if not math.isfinite(latitude) or not math.isfinite(longitude):
         raise ValueError("Latitude and longitude must be finite numbers.")
     if not -90 <= latitude <= 90 or not -180 <= longitude <= 180:
@@ -275,28 +372,154 @@ def fetch_nearby_amenities(
     if not 100 <= radius_m <= 5000:
         raise ValueError("Amenity search radius must be between 100 and 5,000 metres.")
 
-    selectors = []
-    for clauses in AMENITY_CATEGORIES.values():
-        selectors.extend(
-            f'nwr(around:{radius_m},{latitude},{longitude})[{clause}];'
-            for clause in clauses[1:-1].split("][")
+    cache_key = (round(latitude, 5), round(longitude, 5), int(radius_m))
+    with _amenity_cache_lock:
+        cached = _amenity_cache.get(cache_key)
+        if cached and monotonic() - cached[0] < _AMENITY_CACHE_TTL_SECONDS:
+            _amenity_cache.move_to_end(cache_key)
+            return cached[1]
+        if cached:
+            del _amenity_cache[cache_key]
+
+        payload = _fetch_overpass_payload(
+            latitude=latitude,
+            longitude=longitude,
+            radius_m=radius_m,
         )
-    query = "[out:json][timeout:20];(" + "".join(selectors) + ");out center;"
-    request = Request(
-        "https://overpass-api.de/api/interpreter",
-        data=urlencode({"data": query}).encode("ascii"),
-        headers={
-            "Content-Type": "application/x-www-form-urlencoded",
-            "User-Agent": "AI-Estate-Valuation/1.0 (locality amenity scores)",
-        },
-        method="POST",
+        result = _amenity_results_from_payload(
+            payload,
+            latitude=latitude,
+            longitude=longitude,
+            radius_m=radius_m,
+        )
+        _amenity_cache[cache_key] = (monotonic(), result)
+        _amenity_cache.move_to_end(cache_key)
+        while len(_amenity_cache) > _AMENITY_CACHE_MAX_ENTRIES:
+            _amenity_cache.popitem(last=False)
+        return result
+
+
+def _overpass_query(latitude: float, longitude: float, radius_m: int) -> str:
+    around = f"(around:{radius_m},{latitude:.6f},{longitude:.6f})"
+    selectors = (
+        f'nwr{around}[amenity~"^(school|college|university|hospital|clinic|marketplace|restaurant|cafe|bar|pub|fast_food|food_court|police|fire_station)$"];'
+        f'nwr{around}[railway~"^(station|tram_stop)$"];'
+        f'nwr{around}[highway~"^(bus_stop|footway|pedestrian|path)$"];'
+        f'nwr{around}[public_transport~"^(station|stop_position)$"];'
+        f'nwr{around}[shop~"^(mall|supermarket)$"];'
+        f'nwr{around}[leisure~"^(park|garden|nature_reserve)$"];'
+        f'nwr{around}[landuse=recreation_ground];'
+    )
+    return "[out:json][timeout:15];(" + selectors + ");out center;"
+
+
+def _fetch_overpass_payload(
+    *,
+    latitude: float,
+    longitude: float,
+    radius_m: int,
+) -> dict[str, Any]:
+    query = _overpass_query(latitude, longitude, radius_m)
+    errors = []
+    for endpoint in OVERPASS_ENDPOINTS:
+        for attempt in range(OVERPASS_RETRIES_PER_ENDPOINT + 1):
+            try:
+                body, status, headers = _post_overpass_query(endpoint, query)
+                if status == 200:
+                    try:
+                        payload = json.loads(body)
+                    except json.JSONDecodeError as error:
+                        raise RuntimeError(
+                            f"Overpass returned invalid JSON from {endpoint}."
+                        ) from error
+                    if not isinstance(payload, dict):
+                        raise RuntimeError("Overpass returned an invalid response.")
+                    return payload
+                retryable = status == 429 or 500 <= status <= 599
+                error = RuntimeError(
+                    f"Overpass endpoint returned HTTP {status}: {endpoint}"
+                )
+                errors.append(error)
+                if not retryable:
+                    break
+                if attempt < OVERPASS_RETRIES_PER_ENDPOINT:
+                    _wait_before_overpass_retry(
+                        attempt,
+                        headers.get("retry-after"),
+                    )
+            except (OSError, TimeoutError, HTTPException, RuntimeError) as error:
+                errors.append(error)
+                if attempt < OVERPASS_RETRIES_PER_ENDPOINT:
+                    _wait_before_overpass_retry(attempt, None)
+
+    details = "; ".join(str(error) for error in errors[-4:])
+    raise RuntimeError(f"OpenStreetMap amenity lookup failed: {details}")
+
+
+def _post_overpass_query(
+    endpoint: str,
+    query: str,
+) -> tuple[bytes, int, dict[str, str]]:
+    parsed = urlsplit(endpoint)
+    if parsed.scheme != "https" or not parsed.hostname:
+        raise ValueError("Overpass endpoint must be a valid HTTPS URL.")
+    connection = HTTPSConnection(
+        parsed.hostname,
+        parsed.port or 443,
+        timeout=OVERPASS_CONNECT_TIMEOUT,
     )
     try:
-        with urlopen(request, timeout=25) as response:
-            payload = json.loads(response.read().decode("utf-8"))
-    except (HTTPError, URLError, TimeoutError, json.JSONDecodeError) as error:
-        raise RuntimeError(f"OpenStreetMap amenity lookup failed: {error}") from error
+        path = parsed.path or "/"
+        if parsed.query:
+            path += "?" + parsed.query
+        connection.request(
+            "POST",
+            path,
+            body=urlencode({"data": query}).encode("ascii"),
+            headers={
+                "Content-Type": "application/x-www-form-urlencoded",
+                "User-Agent": "AI-Estate-Valuation/1.0 (locality amenity scores)",
+            },
+        )
+        if connection.sock is not None:
+            connection.sock.settimeout(OVERPASS_READ_TIMEOUT)
+        response = connection.getresponse()
+        return (
+            response.read(),
+            response.status,
+            {key.casefold(): value for key, value in response.getheaders()},
+        )
+    finally:
+        connection.close()
 
+
+def _wait_before_overpass_retry(attempt: int, retry_after: str | None) -> None:
+    delay = min(3.0, 0.5 * (2**attempt))
+    if retry_after:
+        try:
+            delay = min(3.0, max(0.0, float(retry_after)))
+        except ValueError:
+            try:
+                retry_at = parsedate_to_datetime(retry_after)
+                delay = min(
+                    3.0,
+                    max(
+                        0.0,
+                        (retry_at - datetime.now(retry_at.tzinfo)).total_seconds(),
+                    ),
+                )
+            except (TypeError, ValueError, OverflowError):
+                pass
+    sleep(delay)
+
+
+def _amenity_results_from_payload(
+    payload: dict[str, Any],
+    *,
+    latitude: float,
+    longitude: float,
+    radius_m: int,
+) -> dict[str, dict[str, float | int | None]]:
     elements = payload.get("elements")
     if not isinstance(elements, list):
         raise RuntimeError("OpenStreetMap returned an invalid amenity response.")
@@ -315,17 +538,30 @@ def fetch_nearby_amenities(
             or element_key in seen_elements
         ):
             continue
+        try:
+            element_lat = float(element_lat)
+            element_lon = float(element_lon)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if (
+            not math.isfinite(element_lat)
+            or not math.isfinite(element_lon)
+            or not -90 <= element_lat <= 90
+            or not -180 <= element_lon <= 180
+        ):
+            continue
+        distance = _distance_metres(
+            latitude,
+            longitude,
+            element_lat,
+            element_lon,
+        )
+        if distance > radius_m:
+            continue
         seen_elements.add(element_key)
         category = _amenity_category(tags)
         if category:
-            found[category].append(
-                _distance_metres(
-                    latitude,
-                    longitude,
-                    float(element_lat),
-                    float(element_lon),
-                )
-            )
+            found[category].append(distance)
 
     return {
         category: {
@@ -418,7 +654,6 @@ def explain_xgboost_prediction(
         "bedrooms",
         "house_age",
         "image_quality",
-        "image_finish_score",
         "location_score",
     }
     prioritized = [item for item in ranked if item[0] in prioritized_names]
@@ -433,25 +668,43 @@ def explain_xgboost_prediction(
 def generate_valuation_pdf(
     *,
     property_name: str,
-    predicted_value: float,
-    lower_bound: float,
-    upper_bound: float,
-    attributes: dict[str, str],
-    area_name: str,
-    latitude: float,
-    longitude: float,
-    feature_contributions: list[tuple[str, float]],
-    photos: list[dict[str, Any]],
-    exchange_rate: float,
-    exchange_rate_updated_at: str,
+    predicted_value: Any,
+    lower_bound: Any,
+    upper_bound: Any,
+    attributes: dict[str, str] | None = None,
+    area_name: str = "",
+    latitude: Any = None,
+    longitude: Any = None,
+    feature_contributions: list[tuple[str, float]] | None = None,
+    photos: list[dict[str, Any]] | None = None,
+    exchange_rate: float | None = None,
+    exchange_rate_updated_at: str | None = None,
 ) -> bytes:
-    """Build a styled INR valuation report with a map link and photo thumbnails."""
-    if not math.isfinite(exchange_rate) or exchange_rate <= 0:
+    """Build a styled valuation report with a map link and photo thumbnails."""
+    exchange_rate_number = numeric_value(exchange_rate)
+    if exchange_rate is not None and (
+        exchange_rate_number is None or exchange_rate_number <= 0
+    ):
         raise ValueError("A valid USD-to-INR exchange rate is required for the report.")
+    conversion_factor = exchange_rate_number or 1.0
+    conversion_note = (
+        f"Converted at 1 USD = INR {exchange_rate_number:,.4f} "
+        f"(rate updated {html_escape(exchange_rate_updated_at or 'not recorded')})."
+        if exchange_rate_number is not None
+        else "Model output is INR; no currency conversion was applied."
+    )
 
-    def pdf_rupees(amount: float) -> str:
+    def pdf_rupees(amount: Any) -> str:
         # ReportLab's built-in Helvetica font cannot encode the rupee glyph.
-        return "INR " + format_indian_rupees(amount)[1:]
+        number = numeric_value(amount)
+        return "INR " + format_indian_rupees(number)[1:] if number is not None else NOT_AVAILABLE
+
+    coordinates = _validated_pdf_coordinates(latitude, longitude)
+    coordinate_text = (
+        f"{coordinates[0]:.6f}, {coordinates[1]:.6f}"
+        if coordinates
+        else NOT_AVAILABLE
+    )
 
     styles = getSampleStyleSheet()
     styles.add(
@@ -475,19 +728,18 @@ def generate_valuation_pdf(
     story: list[Any] = [
         Paragraph("AI Estate — Property Valuation Report", styles["ReportTitle"]),
         Paragraph(
-            f"<b>Property:</b> {html_escape(property_name)}",
+            f"<b>Property:</b> {html_escape(_pdf_display(property_name))}",
             styles["BodyText"],
         ),
         Spacer(1, 0.14 * inch),
         Paragraph(
             "<b>Executive summary.</b> The machine-learning estimate is "
-            f"<b>{pdf_rupees(predicted_value * exchange_rate)}</b>, "
+            f"<b>{pdf_rupees(_scaled_number(predicted_value, conversion_factor))}</b>, "
             "with an estimated 90% residual interval of "
-            f"<b>{pdf_rupees(lower_bound * exchange_rate)}–"
-            f"{pdf_rupees(upper_bound * exchange_rate)}</b>. "
+            f"<b>{pdf_rupees(_scaled_number(lower_bound, conversion_factor))}–"
+            f"{pdf_rupees(_scaled_number(upper_bound, conversion_factor))}</b>. "
             "This is an automated estimate, not an appraisal or guarantee. "
-            f"Converted at 1 USD = INR {exchange_rate:,.4f} "
-            f"(rate updated {html_escape(exchange_rate_updated_at)}).",
+            f"{conversion_note}",
             styles["BodyText"],
         ),
         Spacer(1, 0.2 * inch),
@@ -495,26 +747,34 @@ def generate_valuation_pdf(
     ]
     story.append(
         _report_table(
-            [["Attribute", "Value"], *[[name, value] for name, value in attributes.items()]]
+            [
+                ["Attribute", "Value"],
+                *[
+                    [str(name), _pdf_display(value)]
+                    for name, value in (attributes or {}).items()
+                ],
+            ]
         )
     )
-    map_url = f"https://www.openstreetmap.org/?mlat={latitude:.6f}&mlon={longitude:.6f}#map=16/{latitude:.6f}/{longitude:.6f}"
     story.extend(
         [
             Spacer(1, 0.18 * inch),
             Paragraph("Map preview and location", styles["Heading2"]),
             Paragraph(
-                f"<b>Locality:</b> {html_escape(area_name or 'Not available')}<br/>"
-                f"<b>Coordinates:</b> {latitude:.6f}, {longitude:.6f}<br/>"
-                f'<link href="{map_url}" color="#0B5BC2">Open this pin in OpenStreetMap</link>',
+                f"<b>Locality:</b> {html_escape(_pdf_display(area_name))}<br/>"
+                f"<b>Coordinates:</b> {coordinate_text}"
+                + (
+                    f'<br/><link href="https://www.openstreetmap.org/?mlat={coordinates[0]:.6f}&amp;mlon={coordinates[1]:.6f}#map=16/{coordinates[0]:.6f}/{coordinates[1]:.6f}" color="#0B5BC2">Open this pin in OpenStreetMap</link>'
+                    if coordinates
+                    else ""
+                ),
                 styles["BodyText"],
             ),
             Spacer(1, 0.18 * inch),
-            Paragraph("Model feature contributions", styles["Heading2"]),
+            Paragraph("Model feature importance", styles["Heading2"]),
             Paragraph(
-                "Per-property XGBoost TreeSHAP contributions (positive values raise "
-                "this prediction; negative values lower it). They are explanatory "
-                "model effects, not causal property-value adjustments.",
+                "Relative importance across the training dataset. These values are "
+                "not per-property effects and do not imply causation.",
                 styles["SmallNote"],
             ),
             Spacer(1, 0.08 * inch),
@@ -522,10 +782,17 @@ def generate_valuation_pdf(
     )
     story.append(
         _report_table(
-            [["Feature", "Contribution (INR)"]]
+            [["Feature", "Relative importance"]]
             + [
-                [name, pdf_rupees(value * exchange_rate)]
-                for name, value in feature_contributions
+                [
+                    str(name),
+                    format_percent(
+                        numeric_value(value) * 100
+                        if numeric_value(value) is not None
+                        else None
+                    ),
+                ]
+                for name, value in (feature_contributions or [])
             ]
         )
     )
@@ -539,12 +806,16 @@ def generate_valuation_pdf(
         )
         image_cells = []
         for photo in photos[:6]:
-            image = PdfImage(
-                BytesIO(photo["content"]),
-                width=1.55 * inch,
-                height=1.05 * inch,
-                kind="proportional",
-            )
+            try:
+                image = PdfImage(
+                    BytesIO(photo["content"]),
+                    width=1.55 * inch,
+                    height=1.05 * inch,
+                    kind="proportional",
+                )
+            except (KeyError, OSError, TypeError, ValueError):
+                logger.warning("Skipping unreadable supplemental valuation photo.")
+                continue
             image_cells.append(
                 [image, Paragraph(str(photo.get("category", "Property photo")), styles["SmallNote"])]
             )
@@ -577,27 +848,37 @@ def generate_valuation_pdf(
         bottomMargin=0.6 * inch,
         title="AI Estate Property Valuation",
     )
-    document.build(story)
+    try:
+        document.build(story)
+    except Exception:
+        logger.exception("Could not build detailed valuation PDF.")
+        raise
     return buffer.getvalue()
 
 
 def generate_valuation_summary_pdf(
     *,
     property_name: str,
-    predicted_value: float,
-    lower_bound: float,
-    upper_bound: float,
-    attributes: dict[str, str],
-    latitude: float,
-    longitude: float,
-    exchange_rate: float,
+    predicted_value: Any,
+    lower_bound: Any,
+    upper_bound: Any,
+    attributes: dict[str, str] | None = None,
+    latitude: Any = None,
+    longitude: Any = None,
+    exchange_rate: float | None,
     inspection_timestamp: str,
     photo_quality_summary: str = "Not available",
     location_score: str = "Not available",
 ) -> bytes:
-    """Build a compact, single-page INR and USD valuation summary."""
-    if not math.isfinite(exchange_rate) or exchange_rate <= 0:
+    """Build a compact, single-page INR valuation summary."""
+    exchange_rate_number = numeric_value(exchange_rate)
+    if exchange_rate is not None and (
+        exchange_rate_number is None or exchange_rate_number <= 0
+    ):
         raise ValueError("A valid USD-to-INR exchange rate is required for the report.")
+    conversion_factor = exchange_rate_number or 1.0
+    coordinates = _validated_pdf_coordinates(latitude, longitude)
+    attributes = attributes or {}
 
     buffer = BytesIO()
     page = pdf_canvas.Canvas(buffer, pagesize=letter)
@@ -615,14 +896,14 @@ def generate_valuation_summary_pdf(
     page.drawString(
         margin,
         page_height - 60,
-        f"Inspection / valuation time: {inspection_timestamp}",
+        f"Inspection / valuation time: {format_date(inspection_timestamp)}",
     )
 
     y = page_height - 112
     page.setFillColor(colors.HexColor("#101828"))
     page.setFont("Helvetica-Bold", 13)
     property_lines = simpleSplit(
-        property_name,
+        str(property_name or NOT_AVAILABLE),
         "Helvetica-Bold",
         13,
         content_width,
@@ -636,16 +917,17 @@ def generate_valuation_summary_pdf(
     page.drawString(margin, y, "PROPERTY DETAILS")
     y -= 16
     detail_fields = [
-        ("Property type", attributes.get("Property type", "Home")),
-        ("Living area", attributes.get("Living area (sq.ft)", "Not available")),
-        ("Bedrooms", attributes.get("Bedrooms", "Not available")),
-        ("Bathrooms", attributes.get("Bathrooms", "Not available")),
-        ("Age", attributes.get("Age (years)", "Not available")),
-        ("Locality", attributes.get("Locality", "Not available")),
-        ("Latitude", f"{latitude:.6f}"),
-        ("Longitude", f"{longitude:.6f}"),
-        ("Photo clarity", photo_quality_summary),
-        ("OSM / locality score", location_score),
+        ("Property type", _pdf_display(attributes.get("Property type", "Home"))),
+        ("Living area", _pdf_display(attributes.get("Living area (sq.ft)", NOT_AVAILABLE))),
+        ("Plot area", _pdf_display(attributes.get("Plot area (sq.ft)", NOT_AVAILABLE))),
+        ("Bedrooms", _pdf_display(attributes.get("Bedrooms", NOT_AVAILABLE))),
+        ("Bathrooms", _pdf_display(attributes.get("Bathrooms", NOT_AVAILABLE))),
+        ("Age", _pdf_display(attributes.get("Age (years)", NOT_AVAILABLE))),
+        ("Locality", _pdf_display(attributes.get("Locality", NOT_AVAILABLE))),
+        ("Latitude", f"{coordinates[0]:.6f}" if coordinates else NOT_AVAILABLE),
+        ("Longitude", f"{coordinates[1]:.6f}" if coordinates else NOT_AVAILABLE),
+        ("Photo clarity", _pdf_display(photo_quality_summary)),
+        ("OSM / locality score", _pdf_display(location_score)),
     ]
     column_gap = 24
     column_width = (content_width - column_gap) / 2
@@ -701,27 +983,25 @@ def generate_valuation_summary_pdf(
     page.drawString(
         margin + 14,
         y - 42,
-        f"INR {format_indian_rupees(predicted_value * exchange_rate)[1:]}",
+        _pdf_rupees(_scaled_number(predicted_value, conversion_factor)),
     )
     page.setFont("Helvetica", 9)
-    page.drawString(margin + 14, y - 59, f"USD ${predicted_value:,.2f}")
     page.drawString(
         margin + content_width / 2 + 8,
         y - 42,
-        f"INR {format_indian_rupees(lower_bound * exchange_rate)[1:]} – "
-        f"INR {format_indian_rupees(upper_bound * exchange_rate)[1:]}",
-    )
-    page.drawString(
-        margin + content_width / 2 + 8,
-        y - 59,
-        f"USD ${lower_bound:,.2f} – ${upper_bound:,.2f}",
+        f"{_pdf_rupees(_scaled_number(lower_bound, conversion_factor))} – "
+        f"{_pdf_rupees(_scaled_number(upper_bound, conversion_factor))}",
     )
     page.setFillColor(colors.HexColor("#475467"))
     page.setFont("Helvetica", 8)
     page.drawString(
         margin + 14,
         y - 78,
-        f"Exchange rate: 1 USD = INR {exchange_rate:,.4f}",
+        (
+            f"Exchange rate: 1 USD = INR {exchange_rate_number:,.4f}"
+            if exchange_rate_number is not None
+            else "Model output currency: INR; no conversion applied"
+        ),
     )
 
     footer_y = margin + 40
@@ -731,23 +1011,67 @@ def generate_valuation_summary_pdf(
         margin,
         footer_y + 18,
         "Coordinates: "
-        f"{latitude:.6f}, {longitude:.6f} · "
+        f"{f'{coordinates[0]:.6f}, {coordinates[1]:.6f}' if coordinates else NOT_AVAILABLE} · "
         "Automated estimate; not a formal appraisal or guarantee.",
     )
-    map_url = (
-        "https://www.openstreetmap.org/?mlat="
-        f"{latitude:.6f}&mlon={longitude:.6f}"
-        f"#map=16/{latitude:.6f}/{longitude:.6f}"
-    )
-    page.setFillColor(colors.HexColor("#0B5BC2"))
-    page.drawString(margin, footer_y, "Open location in OpenStreetMap")
-    page.linkURL(
-        map_url,
-        (margin, footer_y - 3, margin + 150, footer_y + 10),
-        relative=0,
-    )
-    page.save()
+    if coordinates:
+        map_url = (
+            "https://www.openstreetmap.org/?mlat="
+            f"{coordinates[0]:.6f}&mlon={coordinates[1]:.6f}"
+            f"#map=16/{coordinates[0]:.6f}/{coordinates[1]:.6f}"
+        )
+        page.setFillColor(colors.HexColor("#0B5BC2"))
+        page.drawString(margin, footer_y, "Open location in OpenStreetMap")
+        page.linkURL(
+            map_url,
+            (margin, footer_y - 3, margin + 150, footer_y + 10),
+            relative=0,
+        )
+    else:
+        page.setFillColor(colors.HexColor("#475467"))
+        page.drawString(margin, footer_y, "Map link unavailable")
+    try:
+        page.save()
+    except Exception:
+        logger.exception("Could not build valuation summary PDF.")
+        raise
     return buffer.getvalue()
+
+
+def _validated_pdf_coordinates(
+    latitude: Any,
+    longitude: Any,
+) -> tuple[float, float] | None:
+    lat = numeric_value(latitude)
+    lon = numeric_value(longitude)
+    if lat is None or lon is None:
+        return None
+    if not -90 <= lat <= 90 or not -180 <= lon <= 180:
+        return None
+    return lat, lon
+
+
+def _scaled_number(value: Any, factor: float) -> float | None:
+    number = numeric_value(value)
+    return number * factor if number is not None else None
+
+
+def _pdf_rupees(value: Any) -> str:
+    number = numeric_value(value)
+    return (
+        "INR " + format_indian_rupees(number)[1:]
+        if number is not None
+        else NOT_AVAILABLE
+    )
+
+
+def _pdf_display(value: Any) -> str:
+    if value is None:
+        return NOT_AVAILABLE
+    text = str(value).strip()
+    if text.casefold() in {"", "none", "null", "nan", "nat", "<na>"}:
+        return NOT_AVAILABLE
+    return text
 
 
 def _report_table(rows: list[list[str]]) -> Table:

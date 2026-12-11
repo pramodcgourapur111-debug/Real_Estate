@@ -1,0 +1,6 @@
+listing_id,price_inr,currency,property_type,city,locality,built_up_area_sqft,carpet_area_sqft,bedrooms,bathrooms,property_age_years,floor_number,total_floors,latitude,longitude,amenities,visual_quality,sale_date,source,verification_reference,verified_sale,bhk_configuration,address,state,pincode,price_per_sqft,verification_status
+B1022234,7500000,INR,Apartment,Mumbai,Andheri West,1200,1000,3,2,5,5,10,19.1198,72.8466,"Gym;Swimming Pool;Parking",High,2023-05-15,Zillow,VF12345,true,"3 BHK","123 Andheri West, Mumbai","Maharashtra",400053,6250.00,Verified
+DEMO-KA-011,Chitradurga,Chitradurga - Main Road,Residential Plot,3000,0,,,,,,,,2025-07-07,10250000,INR,synthetic_demo_import_karnataka_31_districts,False,SYNTHETIC_NOT_VERIFIED
+DEMO-KA-012,Mangaluru,Mangaluru - North,Residential Plot,900,0,,,,,,,,2025-07-24,6300000,INR,synthetic_demo_import_karnataka_31_districts,False,SYNTHETIC_NOT_VERIFIED
+DEMO-KA-013,Belagavi,Belagavi - Extension,Independent House,1750,3,,,,,,,,2025-08-10,8700000,INR,synthetic_demo_import_karnataka_31_districts,False,SYNTHETIC_NOT_VERIFIED
+DEMO-KA-014,Hubballi-Dharwad,Hubballi-Dharwad - Central,Residential Plot,1500,0,,,,,,,,2025-08-27,7800000,INR,synthetic_demo_import_karnataka_31_districts,False,SYNTHETIC_NOT_VERIFIED

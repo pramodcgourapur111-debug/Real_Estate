@@ -20,6 +20,7 @@ from uuid import uuid4
 import numpy as np
 import pandas as pd
 from geopy.distance import geodesic
+from geopy.exc import GeocoderServiceError
 from geopy.geocoders import Nominatim
 
 from vision_module import assess_photo_quality
@@ -27,6 +28,15 @@ from vision_module import assess_photo_quality
 BROKER_DATA_DIR = Path(__file__).resolve().parent / "broker_data"
 LISTINGS_FILE = BROKER_DATA_DIR / "listings.json"
 PHOTOS_DIR = BROKER_DATA_DIR / "photos"
+PENDING_REVIEW_STATUS = "Pending Review"
+LISTING_STATUSES = (
+    PENDING_REVIEW_STATUS,
+    "Active",
+    "Under Offer",
+    "Sold",
+    "Rented",
+    "Rejected",
+)
 
 
 def init_broker_storage():
@@ -68,7 +78,23 @@ def get_all_broker_listings(status: str | None = None) -> list[dict]:
             else:
                 seen_listing_ids.add(listing_id)
             seen_record_keys.add(record_key)
-            item["photo_files"] = list(dict.fromkeys(item.get("photo_files", [])))
+            raw_photo_files = item.get("photo_files", [])
+            if not isinstance(raw_photo_files, (list, tuple)):
+                raw_photo_files = []
+            photo_files = list(
+                dict.fromkeys(
+                    str(path).strip()
+                    for path in raw_photo_files
+                    if str(path).strip()
+                )
+            )
+            primary_photo = str(item.get("primary_photo") or "").strip()
+            if primary_photo and primary_photo not in photo_files:
+                photo_files.insert(0, primary_photo)
+            elif primary_photo:
+                photo_files.remove(primary_photo)
+                photo_files.insert(0, primary_photo)
+            item["photo_files"] = photo_files
             deduplicated.append(item)
         if deduplicated != data:
             LISTINGS_FILE.write_text(
@@ -92,6 +118,33 @@ def get_broker_listing(listing_id: str) -> dict | None:
     return None
 
 
+def get_broker_listing_photo_bytes(
+    photo_rel_path: str,
+    listing_id: str,
+) -> bytes | None:
+    """Read a photo only from the owning listing's directory."""
+    relative_parts = str(photo_rel_path).replace("\\", "/").split("/")
+    if (
+        len(relative_parts) < 2
+        or relative_parts[0] != str(listing_id)
+        or any(part in {"", ".", ".."} for part in relative_parts)
+    ):
+        return None
+    try:
+        photos_root = PHOTOS_DIR.resolve()
+        photo_path = (photos_root / Path(*relative_parts)).resolve()
+        photo_path.relative_to(photos_root)
+    except (OSError, ValueError):
+        return None
+
+    if not photo_path.is_file():
+        return None
+    try:
+        return photo_path.read_bytes()
+    except OSError:
+        return None
+
+
 def save_broker_listing(
     metadata: dict[str, Any],
     photos: list[dict[str, Any]],
@@ -108,7 +161,7 @@ def save_broker_listing(
     listing_photos_dir.mkdir(parents=True, exist_ok=True)
 
     saved_photo_names = []
-    primary_photo_name = None
+    saved_photo_details = []
     photo_quality_scores = []
     seen_photo_hashes = set()
 
@@ -127,29 +180,63 @@ def save_broker_listing(
         save_name = f"property_photo_{idx:02d}{ext}"
         dest_path = listing_photos_dir / save_name
         dest_path.write_bytes(content)
-        saved_photo_names.append(f"{listing_id}/{save_name}")
-
-        if photo.get("is_primary") or primary_photo_name is None:
-            primary_photo_name = f"{listing_id}/{save_name}"
+        relative_photo_path = f"{listing_id}/{save_name}"
+        saved_photo_names.append(relative_photo_path)
+        saved_photo_details.append(
+            {
+                "path": relative_photo_path,
+                "filename": str(orig_name),
+                "tag": str(photo.get("tag") or ""),
+                "is_primary": bool(photo.get("is_primary")),
+            }
+        )
 
         # Evaluate photo quality using vision module
         try:
             rating = assess_photo_quality(content)
-            photo_quality_scores.append(rating.get("quality_score", 70.0))
-        except Exception:
-            photo_quality_scores.append(75.0)
+            quality_score = float(rating["quality_score"])
+            if np.isfinite(quality_score):
+                photo_quality_scores.append(quality_score)
+        except (KeyError, TypeError, ValueError, OverflowError, OSError):
+            continue
 
-    avg_quality = float(np.mean(photo_quality_scores)) if photo_quality_scores else 75.0
-    stars = max(1, min(5, int(round(avg_quality / 20.0))))
+    primary_photo_name = next(
+        (
+            photo["path"]
+            for photo in saved_photo_details
+            if photo["is_primary"]
+        ),
+        saved_photo_names[0] if saved_photo_names else None,
+    )
+    avg_quality = (
+        float(np.mean(photo_quality_scores))
+        if photo_quality_scores
+        else None
+    )
+    stars = (
+        max(1, min(5, int(round(avg_quality / 20.0))))
+        if avg_quality is not None
+        else None
+    )
 
     record = {
         **metadata,
         "listing_id": listing_id,
         "photo_files": saved_photo_names,
+        "photo_details": saved_photo_details,
         "primary_photo": primary_photo_name,
-        "photo_quality_score": round(avg_quality, 1),
+        "photo_quality_score": (
+            round(avg_quality, 1) if avg_quality is not None else None
+        ),
         "photo_stars": stars,
-        "status": metadata.get("status", "Active"),
+        "photo_quality_status": (
+            "available"
+            if len(photo_quality_scores) == len(saved_photo_names)
+            else "partial"
+            if photo_quality_scores
+            else "unavailable"
+        ),
+        "status": PENDING_REVIEW_STATUS,
         "created_at": now_utc.isoformat(timespec="seconds"),
         "views_count": 0,
     }
@@ -178,7 +265,10 @@ def delete_broker_listing(listing_id: str) -> bool:
 
 
 def update_broker_listing_status(listing_id: str, new_status: str) -> bool:
-    """Update listing status: Active, Under Offer, Sold, Rented."""
+    """Update a listing to one of the supported review or sales statuses."""
+    if new_status not in LISTING_STATUSES:
+        return False
+
     all_listings = get_all_broker_listings()
     updated = False
     for item in all_listings:
@@ -250,64 +340,64 @@ def get_nearby_broker_listings(
 
 def generate_smart_listing_copy(details: dict[str, Any]) -> dict[str, Any]:
     """
-    Generate professional, high-converting listing headline, key highlights, and description.
-    Uses OpenAI if OPENAI_API_KEY is configured, with a smart built-in template engine fallback.
+    Create listing text using only facts supplied in the listing details.
     """
-    # 1. Try external OpenAI generator if configured
-    openai_key = os.environ.get("OPENAI_API_KEY")
-    if openai_key:
-        try:
-            from ai_features import generate_property_listing
-            return generate_property_listing(details, api_key=openai_key)
-        except Exception:
-            pass
+    def present(label: str, value: Any) -> str | None:
+        if value is None or str(value).strip().casefold() in {
+            "",
+            "not provided",
+            "select property type",
+            "select listing purpose",
+        }:
+            return None
+        if label in {"Area (sq.ft)", "Asking price (INR)", "Monthly rent (INR)"}:
+            try:
+                if float(value) <= 0:
+                    return None
+            except (TypeError, ValueError, OverflowError):
+                return None
+        return f"{label}: {value}"
 
-    # 2. Intelligent Rule-Based Copywriting Engine
-    title = details.get("title") or "Premium Residential Property"
-    prop_type = details.get("property_type", "Apartment")
-    bedrooms = details.get("bedrooms", 3)
-    bathrooms = details.get("bathrooms", 2)
-    area = details.get("area_sqft", 1500)
-    furnishing = details.get("furnishing", "Semi-Furnished")
-    locality = details.get("address") or "prime neighborhood"
-    city = details.get("city") or "the city"
+    listing_type = str(details.get("listing_type") or "").casefold()
+    price_label = (
+        "Monthly rent (INR)"
+        if "rent" in listing_type or "lease" in listing_type
+        else "Asking price (INR)"
+    )
+    facts = [
+        present("Property type", details.get("property_type")),
+        present(
+            "Configuration",
+            details.get("bhk_configuration") or details.get("bedrooms"),
+        ),
+        present("Bathrooms", details.get("bathrooms")),
+        present("Area (sq.ft)", details.get("area_sqft")),
+        present("Furnishing", details.get("furnishing")),
+        present("Floor", details.get("floor")),
+        present("Address", details.get("address")),
+        present("City", details.get("city")),
+        present(price_label, details.get("price_inr")),
+    ]
     amenities = details.get("amenities", [])
-    floor = details.get("floor", 1)
-    price_inr = details.get("price_inr", 0)
+    if isinstance(amenities, (list, tuple, set)) and amenities:
+        facts.append(present("Amenities", ", ".join(map(str, amenities))))
+    facts = [fact for fact in facts if fact]
 
-    # Headline
-    bhk_text = f"{bedrooms} BHK" if bedrooms else "Spacious"
-    headline = f"Exclusive {bhk_text} {prop_type} at {locality}, {city}"
-
-    # Key highlights
-    highlights = [
-        f"Generous {area:,.0f} sq.ft layout with {bathrooms} modern bathrooms",
-        f"{furnishing} finish with thoughtful architectural ventilation",
-        f"Situated on floor {floor} offering excellent natural lighting",
-    ]
-    if amenities:
-        amenity_summary = ", ".join(amenities[:3])
-        highlights.append(f"Lifestyle amenities including {amenity_summary}")
-    else:
-        highlights.append("Secured community with dedicated parking and security")
-
-    highlights.append(f"Prime connectivity in {locality}, {city}")
-
-    # Description
-    desc_lines = [
-        f"Presenting a meticulously planned {bhk_text} {prop_type.lower()} positioned in {locality}, {city}.",
-        f"Spanning an impressive super built-up area of {area:,.0f} square feet, this {furnishing.lower()} home provides the optimal balance of contemporary aesthetics and everyday functionality.",
-        f"The property includes {bedrooms} expansive bedrooms, {bathrooms} well-appointed bathrooms, and bright open living spaces crafted for comfort.",
-    ]
-    if amenities:
-        desc_lines.append(f"Residents enjoy premium access to {', '.join(amenities)}.")
-
-    desc_lines.append("Strategically located with direct access to reputed educational institutions, premier shopping destinations, healthcare centers, and key transit arteries.")
+    title = str(details.get("title") or "").strip()
+    locality = str(details.get("address") or details.get("city") or "").strip()
+    prop_type = str(details.get("property_type") or "").strip()
+    headline = title or " - ".join(value for value in (prop_type, locality) if value)
+    if not headline:
+        headline = "Property listing"
 
     return {
         "headline": headline,
-        "key_features": highlights,
-        "description": " ".join(desc_lines),
+        "key_features": facts,
+        "description": (
+            "Broker-provided property details: " + "; ".join(facts)
+            if facts
+            else ""
+        ),
     }
 
 
@@ -333,5 +423,12 @@ def reverse_geocode_coords(latitude: float, longitude: float) -> dict[str, str]:
             "pincode": pincode,
             "full_address": full_address,
         }
-    except Exception:
-        return {"address": "", "city": "", "state": "", "pincode": "", "full_address": ""}
+    except (GeocoderServiceError, OSError, ValueError) as error:
+        return {
+            "address": "",
+            "city": "",
+            "state": "",
+            "pincode": "",
+            "full_address": "",
+            "geocoding_error": str(error),
+        }

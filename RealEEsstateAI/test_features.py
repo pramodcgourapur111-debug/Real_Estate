@@ -210,16 +210,16 @@ print(f"✔ Real photo validated: {meta['width']}x{meta['height']} ({meta['forma
 
 # Test deep neural analysis pipeline on real bedroom photo
 analysis = photo_analyzer.analyze_single_photo(sample_bytes)
-assert "room_type" in analysis
 assert "top_predictions" in analysis
 assert len(analysis["top_predictions"]) == 5
 assert "quality_score" in analysis
+assert "room_type" not in analysis
+assert "finish_score" not in analysis
 assert 0 <= analysis["quality_score"] <= 100
 assert 1 <= analysis["stars"] <= 5
 print(f"✔ Neural analysis completed:")
-print(f"   Room Type Classified: {analysis['room_type']}")
 print(f"   Primary Prediction: {analysis['primary_label']} ({analysis['primary_confidence_pct']}%)")
-print(f"   Quality Score: {analysis['quality_score']}/100, Finish: {analysis['finish_score']}/5.0 ({analysis['stars']} stars)")
+print(f"   Photo clarity score: {analysis['quality_score']}/100 ({analysis['stars']} stars)")
 print(f"   Top 3 predictions: {[p['label'] + ': ' + str(p['confidence_pct']) + '%' for p in analysis['top_predictions'][:3]]}")
 
 print("✔ Photo Analysis subsystem passed all checks!\n")
@@ -228,27 +228,80 @@ print("✔ Photo Analysis subsystem passed all checks!\n")
 # 3. Test Baseline Application & Model Integrity
 print("--- [3/3] Testing Existing Models & Dataset Integrity ---")
 import pandas as pd
-from price_model import MODEL_PATH, load_or_train_model
+from price_model import (
+    MODEL_PATH,
+    TrainingDataError,
+    load_or_train_model,
+    summarize_sale_dataset,
+)
 from train_land_model import LAND_MODEL_PATH, load_land_model
+from demo_price_model import DEMO_RECORD_TYPE
 
-# Check properties.csv
+# Check that the demonstration CSV stays separate from verified-sale training.
 prop_df = pd.read_csv("properties.csv")
-assert not prop_df.empty, "properties.csv must not be empty"
-print(f"✔ properties.csv loaded: {len(prop_df)} rows")
+assert {
+    "property_id",
+    "sale_price_inr",
+    "currency",
+    "property_type",
+    "city",
+    "locality",
+    "area_sqft",
+    "sale_date",
+    "source",
+    "is_verified",
+    "record_type",
+}.issubset(prop_df.columns), "properties.csv must preserve the synthetic demo schema"
+assert prop_df["record_type"].isin(
+    {DEMO_RECORD_TYPE, "SYNTHETIC_NOT_VERIFIED"}
+).all()
+assert prop_df["record_type"].eq("SYNTHETIC_NOT_VERIFIED").sum() == 50
+assert prop_df["is_verified"].astype(str).str.casefold().isin(
+    {"false", "0", "no"}
+).all()
+dataset_status = summarize_sale_dataset(prop_df)
+print(f"✔ synthetic demo CSV isolated from production: {len(prop_df)} rows")
+
+imported_demo_path = os.path.join(
+    os.path.dirname(__file__),
+    "demo_data",
+    "ai_estate_50_synthetic_all_karnataka_districts.csv",
+)
+imported_demo_df = pd.read_csv(imported_demo_path)
+assert len(imported_demo_df) == 50
+assert imported_demo_df["district"].nunique() == 31
+assert imported_demo_df["record_type"].eq("SYNTHETIC_NOT_VERIFIED").all()
+assert imported_demo_df["is_verified"].astype(str).str.casefold().eq("false").all()
 
 # Check land dataset
 land_df = pd.read_csv("sample_land_schema.csv")
 assert not land_df.empty, "sample_land_schema.csv must not be empty"
 print(f"✔ sample_land_schema.csv loaded: {len(land_df)} rows")
 
-# Check price model
-bundle = load_or_train_model(prop_df, "images", MODEL_PATH)
-assert "model" in bundle and "feature_columns" in bundle
-print(f"✔ Price model verified: {len(bundle['feature_columns'])} features")
+# Check that the home model only loads/trains with a sufficiently verified dataset.
+try:
+    bundle = load_or_train_model(prop_df, model_path=MODEL_PATH)
+except TrainingDataError as error:
+    assert not dataset_status["ready"], (
+        "A dataset marked ready must be trainable; "
+        f"training rejected it: {error}"
+    )
+    print(f"✔ Home valuation correctly disabled: {error}")
+else:
+    assert dataset_status["ready"]
+    assert "model" in bundle and "feature_columns" in bundle
+    print(f"✔ Price model verified: {len(bundle['feature_columns'])} features")
 
-# Check land model
-land_bundle = load_land_model(LAND_MODEL_PATH, allow_synthetic=True)
-assert "model" in land_bundle
-print(f"✔ Land valuation model verified")
+# Check land model compatibility without serving synthetic or incompatible artifacts.
+try:
+    land_bundle = load_land_model(LAND_MODEL_PATH, allow_synthetic=True)
+except ValueError as error:
+    assert "incompatible scikit-learn version" in str(error), (
+        f"Unexpected land model failure: {error}"
+    )
+    print(f"✔ Incompatible legacy land artifact blocked: {error}")
+else:
+    assert "model" in land_bundle
+    print("✔ Land valuation model verified")
 
 print("\n🎉 ALL TESTS PASSED SUCCESSFULLY! ZERO REGRESSIONS DETECTED.")

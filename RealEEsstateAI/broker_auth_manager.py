@@ -99,7 +99,7 @@ def register_broker(
     rera_id: str,
 ) -> tuple[bool, str]:
     """
-    Register a new verified broker partner account.
+    Register a broker partner account.
     Returns (success: bool, message: str).
     """
     username = username.strip().lower()
@@ -271,9 +271,9 @@ def render_broker_login_card(redirect_to_portal: bool = False):
                 <div style="display: inline-block; background: rgba(245, 158, 11, 0.15); border: 1px solid #f59e0b; border-radius: 50%; padding: 14px 18px; margin-bottom: 10px;">
                     <span style="font-size: 2rem;">🏢</span>
                 </div>
-                <h2 style="margin: 0; color: #f8fafc; font-size: 1.65rem; font-weight: 700;">Verified Broker & Agent Portal</h2>
+                <h2 style="margin: 0; color: #f8fafc; font-size: 1.65rem; font-weight: 700;">Broker & Agent Portal</h2>
                 <p style="margin: 6px 0 0 0; color: #94a3b8; font-size: 0.92rem;">
-                    Sign in with your RERA-registered broker credentials to publish listings, manage property inventory, and access buyer leads.
+                    Sign in with your broker account to publish listings, manage property inventory, and access buyer leads.
                 </p>
             </div>
         </div>
@@ -299,29 +299,14 @@ def render_broker_login_card(redirect_to_portal: bool = False):
                 key="broker_auth_password",
             )
 
-            col_submit, col_demo = st.columns([1, 1])
-            with col_submit:
-                if st.button("🔓 Sign In as Broker", type="primary", use_container_width=True, key="broker_login_submit_btn"):
-                    if not login_id or not login_pwd:
-                        st.error("Please enter both identifier and password.")
-                    else:
-                        success, res = authenticate_broker(login_id, login_pwd)
-                        if success:
-                            login_broker(res)
-                            st.success(f"Welcome back, {res['full_name']}!")
-                            if redirect_to_portal:
-                                st.switch_page("pages/1_Broker_Portal.py")
-                            else:
-                                st.rerun()
-                        else:
-                            st.error(res)
-
-            with col_demo:
-                if st.button("⚡ Quick Demo Broker Login", use_container_width=True, key="broker_demo_login_btn", help="Login instantly as Vikram Malhotra (Prime Realty)"):
-                    success, res = authenticate_broker("vikram_broker", "BrokerPassword123!")
+            if st.button("🔓 Sign In as Broker", type="primary", use_container_width=True, key="broker_login_submit_btn"):
+                if not login_id or not login_pwd:
+                    st.error("Please enter both identifier and password.")
+                else:
+                    success, res = authenticate_broker(login_id, login_pwd)
                     if success:
                         login_broker(res)
-                        st.success("Signed in with demo broker account!")
+                        st.success(f"Welcome back, {res['full_name']}!")
                         if redirect_to_portal:
                             st.switch_page("pages/1_Broker_Portal.py")
                         else:
@@ -329,11 +314,9 @@ def render_broker_login_card(redirect_to_portal: bool = False):
                     else:
                         st.error(res)
 
-            st.caption("Default Demo Credentials: Username `vikram_broker` · Password `BrokerPassword123!`")
-
         with auth_tab_register:
-            st.markdown("##### Apply for Certified Broker Partner Access")
-            st.caption("All listings published via this portal are tagged with verified broker credentials and official RERA ID.")
+            st.markdown("##### Register a Broker Account")
+            st.caption("Provide your broker contact details and RERA registration ID where applicable.")
 
             reg_c1, reg_c2 = st.columns(2)
             with reg_c1:

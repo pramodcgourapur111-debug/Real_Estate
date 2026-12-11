@@ -2,3 +2,8 @@
 .env.*
 !.env.example
 .streamlit/secrets.toml
+__pycache__/
+*.py[cod]
+.pytest_cache/
+property_sales.sqlite3
+property_sales_backups/

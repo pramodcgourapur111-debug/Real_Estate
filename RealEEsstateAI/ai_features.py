@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -16,7 +17,7 @@ def generate_property_listing(
     api_key: str | None = None,
     model: str | None = None,
 ) -> dict[str, Any]:
-    """Generate factual listing copy through the configured OpenAI API."""
+    """Generate property-category-specific marketing copy from supplied facts."""
     key = api_key or os.environ.get("OPENAI_API_KEY")
     if not key:
         raise RuntimeError(
@@ -26,10 +27,13 @@ def generate_property_listing(
     safe_details = {
         str(name): value
         for name, value in property_details.items()
-        if value is not None and value != ""
+        if _has_marketing_value(value)
     }
     if not safe_details:
         raise ValueError("Property details are required to generate listing copy.")
+
+    category = _property_marketing_category(safe_details)
+    safe_details["property_category"] = category
 
     request_body = {
         "model": model or os.environ.get("OPENAI_MODEL", "gpt-4o-mini"),
@@ -39,11 +43,16 @@ def generate_property_listing(
             {
                 "role": "system",
                 "content": (
-                    "Write polished real-estate listing copy using only supplied "
-                    "facts. Do not invent amenities, legal status, condition, views, "
-                    "transport access, or guarantees. Return JSON with exactly the "
-                    "keys headline (string), key_features (array of 3-6 strings), "
-                    "and description (string)."
+                    "Write professional real-estate marketing for the supplied "
+                    "property category, whether residential, vacant plot, commercial, "
+                    "agricultural, or industrial. Use only supplied facts. Never "
+                    "invent dimensions, price, location, amenities, legal status, "
+                    "condition, zoning, access, utilities, approvals, yields, views, "
+                    "or guarantees. Omit unavailable details rather than guessing. "
+                    "Use category-appropriate language and distinguish plot area "
+                    "from built-up area. Return JSON with exactly these string keys: "
+                    "title, headline, description, social_media_ad; and "
+                    "key_features (array of 3-6 factual strings)."
                 ),
             },
             {
@@ -80,24 +89,87 @@ def generate_property_listing(
             "Listing generation returned an invalid response format."
         ) from error
 
+    title = result.get("title")
     headline = result.get("headline")
     features = result.get("key_features")
     description = result.get("description")
+    social_media_ad = result.get("social_media_ad")
     if (
-        not isinstance(headline, str)
+        not isinstance(title, str)
+        or not title.strip()
+        or not isinstance(headline, str)
         or not headline.strip()
         or not isinstance(features, list)
-        or not features
+        or not 3 <= len(features) <= 6
         or not all(isinstance(item, str) and item.strip() for item in features)
         or not isinstance(description, str)
         or not description.strip()
+        or not isinstance(social_media_ad, str)
+        or not social_media_ad.strip()
     ):
         raise RuntimeError("Listing generation returned incomplete listing content.")
     return {
+        "title": title.strip(),
         "headline": headline.strip(),
         "key_features": [item.strip() for item in features],
         "description": description.strip(),
+        "social_media_ad": social_media_ad.strip(),
+        "property_category": category,
     }
+
+
+def _property_marketing_category(details: dict[str, Any]) -> str:
+    """Resolve an explicit category without inferring facts from missing fields."""
+    value = str(
+        details.get("property_category")
+        or details.get("property_type")
+        or details.get("asset_type")
+        or ""
+    ).strip()
+    normalized = re.sub(r"[\s_-]+", " ", value).casefold()
+    categories = {
+        "independent house": "independent house",
+        "house": "independent house",
+        "apartment": "apartment / flat",
+        "flat": "apartment / flat",
+        "apartment / flat": "apartment / flat",
+        "residential plot": "residential vacant plot",
+        "residential vacant plot": "residential vacant plot",
+        "commercial plot": "commercial plot",
+        "commercial building": "commercial building",
+        "agricultural land": "agricultural land",
+        "farm land": "agricultural land",
+        "shop": "shop / office",
+        "office": "shop / office",
+        "shop / office": "shop / office",
+        "industrial property": "industrial property",
+        "industrial": "industrial property",
+        "home": "residential property",
+        "land": "land",
+        "residential": "residential property",
+        "commercial": "commercial property",
+    }
+    return categories.get(normalized, value or "property (category not specified)")
+
+
+def _has_marketing_value(value: Any) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, float) and not math.isfinite(value):
+        return False
+    if isinstance(value, str):
+        return value.strip().casefold() not in {
+            "",
+            "none",
+            "null",
+            "nan",
+            "nat",
+            "<na>",
+            "not available",
+            "not provided",
+            "unavailable",
+        }
+    return True
 
 
 def renovation_cost_range(

@@ -66,9 +66,19 @@ photos_payload = [
 created = broker_manager.save_broker_listing(test_metadata, photos_payload)
 assert created["listing_id"].startswith("BRK-"), "Listing ID must start with BRK-"
 assert len(created["photo_files"]) == 1, "Must have 1 saved photo file"
+assert created["status"] == broker_manager.PENDING_REVIEW_STATUS, (
+    "New broker listings must wait for admin approval"
+)
 print(f"✔ Listing created: {created['listing_id']} at ({created['latitude']}, {created['longitude']})")
 
-# Test nearby query
+# Listings awaiting approval must not appear in public nearby searches.
+nearby = broker_manager.get_nearby_broker_listings(12.9350, 77.6240, radius_km=5.0)
+assert not any(item["listing_id"] == created["listing_id"] for item in nearby), (
+    "Pending listings must not appear in public nearby search"
+)
+assert broker_manager.update_broker_listing_status(created["listing_id"], "Active"), (
+    "Admin approval must publish the listing"
+)
 nearby = broker_manager.get_nearby_broker_listings(12.9350, 77.6240, radius_km=5.0)
 assert any(item["listing_id"] == created["listing_id"] for item in nearby), "Newly created listing must be found in nearby query"
 print(f"✔ Leaflet proximity search verified: found {len(nearby)} listings within 5 km")
@@ -85,6 +95,9 @@ up_ok = broker_manager.update_broker_listing_status(created["listing_id"], "Sold
 assert up_ok, "Status update must succeed"
 updated_item = broker_manager.get_broker_listing(created["listing_id"])
 assert updated_item["status"] == "Sold", "Status must now be 'Sold'"
+assert not broker_manager.update_broker_listing_status(
+    created["listing_id"], "Unrecognized"
+), "Unsupported listing statuses must be rejected"
 print("✔ Status updated to 'Sold'")
 
 del_ok = broker_manager.delete_broker_listing(created["listing_id"])
@@ -133,18 +146,22 @@ reg_ok, reg_msg = broker_auth_manager.register_broker(
 assert reg_ok, f"Registration must succeed, got {reg_msg}"
 print(f"✔ Registered new verified broker account: '{unique_user}'")
 
-# Test duplicate prevention
-dup_ok, dup_msg = broker_auth_manager.register_broker(
-    username=unique_user,
-    email=f"other_{unique_email}",
-    password="Pass123456!",
-    full_name="Duplicate",
-    agency_name="Agency",
-    phone="+91 99999 88888",
-    rera_id="RERA123",
-)
-assert not dup_ok, "Duplicate username must be rejected"
-assert "already in use" in dup_msg.lower() or "already exists" in dup_msg.lower()
-print(f"✔ Duplicate broker registration prevented: '{dup_msg}'")
+try:
+    dup_ok, dup_msg = broker_auth_manager.register_broker(
+        username=unique_user,
+        email=f"other_{unique_email}",
+        password="Pass123456!",
+        full_name="Duplicate",
+        agency_name="Agency",
+        phone="+91 99999 88888",
+        rera_id="RERA123",
+    )
+    assert not dup_ok, "Duplicate username must be rejected"
+    assert "already in use" in dup_msg.lower() or "already exists" in dup_msg.lower()
+    print(f"✔ Duplicate broker registration prevented: '{dup_msg}'")
+finally:
+    with broker_auth_manager.get_db_connection() as conn:
+        conn.execute("DELETE FROM brokers WHERE username = ?", (unique_user,))
+        conn.commit()
 
 print("\n🎉 ALL BROKER PORTAL & AUTHENTICATION UNIT TESTS PASSED WITH 100% SUCCESS!")

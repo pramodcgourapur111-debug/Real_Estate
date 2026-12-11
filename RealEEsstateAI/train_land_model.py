@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
+import warnings
 
 import joblib
 import numpy as np
 import pandas as pd
 import plotly.express as px
+import sklearn
 from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import RandomForestRegressor
+from sklearn.exceptions import InconsistentVersionWarning
 from sklearn.impute import SimpleImputer
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 from sklearn.model_selection import GridSearchCV, train_test_split
@@ -231,6 +234,7 @@ def train_land_model(
         "target_currency": target_currency,
         "synthetic_data": synthetic_data,
         "schema_version": LAND_MODEL_SCHEMA_VERSION,
+        "scikit_learn_version": sklearn.__version__,
         "training_rows": len(features),
         "best_params": search.best_params_,
         "metrics": {
@@ -273,7 +277,15 @@ def load_land_model(
             "Train it with `python train_land_model.py --data <land-data.csv> "
             "--target-currency INR`."
         )
-    bundle = joblib.load(model_path)
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", InconsistentVersionWarning)
+            bundle = joblib.load(model_path)
+    except InconsistentVersionWarning as error:
+        raise ValueError(
+            "The saved land model was created with an incompatible scikit-learn "
+            "version. Retrain it in the current environment before using it."
+        ) from error
     required_keys = {
         "model",
         "feature_columns",
@@ -292,6 +304,14 @@ def load_land_model(
         raise ValueError(
             f"Land model at {model_path} has an unsupported or invalid schema. "
             "Retrain it with the current train_land_model.py."
+        )
+    if (
+        bundle.get("scikit_learn_version") is not None
+        and bundle["scikit_learn_version"] != sklearn.__version__
+    ):
+        raise ValueError(
+            "The saved land model was created with an incompatible scikit-learn "
+            "version. Retrain it in the current environment before using it."
         )
     if bundle.get("synthetic_data", False) and not allow_synthetic:
         raise ValueError(

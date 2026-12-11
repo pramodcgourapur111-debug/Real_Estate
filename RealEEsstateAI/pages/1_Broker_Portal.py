@@ -45,7 +45,7 @@ from ui_styles import inject_button_visibility_css
 inject_button_visibility_css()
 
 st.title("🏢 Broker Portal")
-st.caption("Publish and manage verified property listings from your phone or desktop.")
+st.caption("Publish and manage broker-submitted property listings from your phone or desktop.")
 
 from broker_portal_ui import render_broker_portal
 

@@ -2,7 +2,7 @@ streamlit
 python-dotenv>=1.0
 bcrypt>=4.1
 pandas
-scikit-learn
+scikit-learn>=1.2
 joblib
 geopy
 streamlit-geolocation

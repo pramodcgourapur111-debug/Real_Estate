@@ -16,8 +16,8 @@ BUTTON_VISIBILITY_CSS = """
 [data-testid="stAppViewContainer"] .stFormSubmitButton button,
 [data-testid="stAppViewContainer"] [data-testid="stBaseButton-secondary"],
 [data-testid="stAppViewContainer"] [data-testid="stBaseButton-tertiary"] {
-    background: linear-gradient(135deg, #1d4ed8 0%, #0284c7 100%) !important;
-    background-color: #1d4ed8 !important;
+    background: #0D9488 !important;
+    background-color: #0D9488 !important;
     color: #ffffff !important;
     -webkit-text-fill-color: #ffffff !important;
     border: 1px solid rgba(147, 197, 253, 0.55) !important;
@@ -35,8 +35,8 @@ BUTTON_VISIBILITY_CSS = """
 [data-testid="stAppViewContainer"] [data-testid="stBaseButton-primary"],
 [data-testid="stAppViewContainer"] .stButton button[kind="primary"],
 [data-testid="stAppViewContainer"] [data-testid="stButton"] button[kind="primary"] {
-    background: linear-gradient(135deg, #0ea5e9 0%, #1d4ed8 100%) !important;
-    background-color: #0284c7 !important;
+    background: #2563EB !important;
+    background-color: #2563EB !important;
     color: #ffffff !important;
     -webkit-text-fill-color: #ffffff !important;
     border: 1px solid rgba(186, 230, 253, 0.65) !important;
@@ -45,8 +45,8 @@ BUTTON_VISIBILITY_CSS = """
 
 [data-testid="stAppViewContainer"] [data-testid="stDownloadButton"] button,
 [data-testid="stAppViewContainer"] .stDownloadButton button {
-    background: linear-gradient(135deg, #059669 0%, #0d9488 100%) !important;
-    background-color: #059669 !important;
+    background: #16A34A !important;
+    background-color: #16A34A !important;
     color: #ffffff !important;
     -webkit-text-fill-color: #ffffff !important;
     border: 1px solid rgba(167, 243, 208, 0.55) !important;
@@ -58,10 +58,51 @@ BUTTON_VISIBILITY_CSS = """
     opacity: 1 !important;
 }
 
+[data-testid="stAppViewContainer"] [data-testid="stLinkButton"] a,
+[data-testid="stAppViewContainer"] [data-testid="stLinkButton"] a:link,
+[data-testid="stAppViewContainer"] [data-testid="stLinkButton"] a:visited {
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    gap: 0.5rem !important;
+    width: 100% !important;
+    min-height: 46px !important;
+    box-sizing: border-box !important;
+    padding: 0.65rem 0.85rem !important;
+    border: 1px solid #0f766e !important;
+    border-radius: 10px !important;
+    background: #0f766e !important;
+    color: #ffffff !important;
+    -webkit-text-fill-color: #ffffff !important;
+    font-weight: 700 !important;
+    line-height: 1.25 !important;
+    text-align: center !important;
+    text-decoration: none !important;
+    white-space: normal !important;
+}
+
+[data-testid="stAppViewContainer"] [data-testid="stLinkButton"] a:hover {
+    background: #115e59 !important;
+    border-color: #115e59 !important;
+    color: #ffffff !important;
+    -webkit-text-fill-color: #ffffff !important;
+}
+
+[data-testid="stAppViewContainer"] [data-testid="stLinkButton"] a *,
+[data-testid="stAppViewContainer"] [data-testid="stLinkButton"] a p {
+    color: #ffffff !important;
+    -webkit-text-fill-color: #ffffff !important;
+}
+
+[data-testid="stAppViewContainer"] [data-testid="stLinkButton"] a:focus-visible {
+    outline: 3px solid #5eead4 !important;
+    outline-offset: 2px !important;
+}
+
 [data-testid="stAppViewContainer"] [data-testid="stCameraInput"] button,
 [data-testid="stAppViewContainer"] [data-testid="stFileUploader"] button {
-    background: linear-gradient(135deg, #1e293b 0%, #0f172a 100%) !important;
-    background-color: #1e293b !important;
+    background: #0D9488 !important;
+    background-color: #0D9488 !important;
     color: #ffffff !important;
     -webkit-text-fill-color: #ffffff !important;
     border: 1px solid rgba(96, 165, 250, 0.65) !important;
@@ -137,27 +178,33 @@ BUTTON_VISIBILITY_CSS = """
 }
 
 /* Specialized action buttons */
-[data-testid="stAppViewContainer"] .st-key-admin_login_submit button,
 [data-testid="stAppViewContainer"] [class*="st-key-del_btn_"] button,
-[data-testid="stAppViewContainer"] .st-key-btn_clear_all_camera_gallery button {
-    background: linear-gradient(135deg, #dc2626 0%, #991b1b 100%) !important;
-    background-color: #dc2626 !important;
+[data-testid="stAppViewContainer"] [class*="st-key-admin_listing_reject"] button {
+    background: #DC2626 !important;
+    background-color: #DC2626 !important;
     border: 1px solid rgba(252, 165, 165, 0.55) !important;
 }
 
+[data-testid="stAppViewContainer"] .st-key-reset_property_form button,
+[data-testid="stAppViewContainer"] .st-key-btn_clear_all_camera_gallery button {
+    background: #64748B !important;
+    background-color: #64748B !important;
+    border: 1px solid rgba(203, 213, 225, 0.55) !important;
+}
+
+[data-testid="stAppViewContainer"] [class*="st-key-admin_listing_approve"] button,
+[data-testid="stAppViewContainer"] .st-key-save_valuation button {
+    background: #16A34A !important;
+    background-color: #16A34A !important;
+    border: 1px solid rgba(134, 239, 172, 0.55) !important;
+}
+
 [data-testid="stAppViewContainer"] .st-key-nav_home_btn button {
-    background: linear-gradient(135deg, #0f766e 0%, #115e59 100%) !important;
-    background-color: #0f766e !important;
+    background: #0D9488 !important;
+    background-color: #0D9488 !important;
     border: 1px solid rgba(153, 246, 228, 0.45) !important;
 }
 
-[data-testid="stAppViewContainer"] .st-key-btn_quick_demo_user button,
-[data-testid="stAppViewContainer"] .st-key-broker_demo_login_btn button,
-[data-testid="stAppViewContainer"] .st-key-btn_quick_demo_admin button {
-    background: linear-gradient(135deg, #059669 0%, #047857 100%) !important;
-    background-color: #059669 !important;
-    border: 1px solid rgba(110, 231, 183, 0.55) !important;
-}
 </style>
 """
 

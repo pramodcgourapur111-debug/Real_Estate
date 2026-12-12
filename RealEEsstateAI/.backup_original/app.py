@@ -69,7 +69,7 @@ st.set_page_config(
 # PATHS
 # ============================================================
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 browser_geolocation = components.declare_component(
     "ai_estate_browser_geolocation",
     path=os.path.join(BASE_DIR, "components", "geolocation"),

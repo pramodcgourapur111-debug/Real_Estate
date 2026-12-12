@@ -1,4 +1,17 @@
 
+import os
+import runpy
+import sys
+import streamlit as st
+
+_project_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _project_dir not in sys.path:
+    sys.path.insert(0, _project_dir)
+
+# Keep deployments configured to this legacy entrypoint on the current app.
+runpy.run_path(os.path.join(_project_dir, "app.py"), run_name="__main__")
+st.stop()
+
 import streamlit as st
 import pandas as pd
 import os

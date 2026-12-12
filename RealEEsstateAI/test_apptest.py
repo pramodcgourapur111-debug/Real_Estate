@@ -70,9 +70,9 @@ assert any(
 login_inputs = [inp for inp in at.text_input if inp.key in {"login_identifier", "reg_username"}]
 assert len(login_inputs) >= 1, "Login/Registration inputs must be rendered for unauthenticated session"
 login_tab_labels = [tab.label for tab in at.tabs]
-assert "👤 User Portal" in login_tab_labels, "User login portal must be available"
-assert "🏢 Broker Portal" in login_tab_labels, "Broker login portal must be available"
-assert "🛡️ Admin Portal" in login_tab_labels, "Admin login portal must be available"
+assert "User Portal" in login_tab_labels, "User login portal must be available"
+assert "Broker Portal" in login_tab_labels, "Broker login portal must be available"
+assert "Admin Portal" in login_tab_labels, "Admin login portal must be available"
 assert any(inp.key == "broker_auth_identifier" for inp in at.text_input), "Broker sign-in must be available from the home page"
 assert any(inp.key == "admin_login_identifier" for inp in at.text_input), "Admin sign-in must be available from the home page"
 demo_login_keys = {
@@ -86,7 +86,7 @@ assert not any(button.key in demo_login_keys for button in at.button), (
 assert not any(
     "Default Demo Credentials" in caption.value for caption in at.caption
 ), "Broker demo credentials must not be shown"
-print(f"✔ Login gate active: {len(at.text_input)} text inputs rendered, unauthenticated session safely stopped at gate.")
+print(f"[PASS] Login gate active: {len(at.text_input)} text inputs rendered, unauthenticated session safely stopped at gate.")
 
 print("\n--- [2] Testing Authenticated Session & Dashboard Unlock ---")
 broker_listing_search = patch.object(
@@ -190,19 +190,19 @@ assert len(logout_buttons) == 1, "Logout button must be rendered on user navbar"
 assert not any(
     btn.key == "nav_to_broker_portal_btn" for btn in at_auth.button
 ), "The Broker shortcut must not appear on the user navbar"
-print("✔ User navbar active with Logout button")
+print("[PASS] User navbar active with Logout button")
 
 # Verify user dashboard tabs. Broker publishing is available on its dedicated
 # Streamlit page rather than embedded in the user dashboard.
 tabs = at_auth.tabs
 tab_labels = [t.label for t in tabs]
-print(f"✔ Dashboard tabs rendered ({len(tabs)} tabs):")
+print(f"[PASS] Dashboard tabs rendered ({len(tabs)} tabs):")
 for label in tab_labels:
     print(f"   - {label}")
 
-assert "📸 AI Photo Analysis" in tab_labels, "📸 AI Photo Analysis tab must be present"
+assert "AI Photo Analysis" in tab_labels, "AI Photo Analysis tab must be present"
 assert "Valuation" in tab_labels, "Valuation tab must be present"
-assert "🏡 Nearby Properties & Land for Sale" in tab_labels, "Nearby Properties tab must be present"
+assert "Nearby Properties & Land for Sale" in tab_labels, "Nearby Properties tab must be present"
 assert "AI Studio" in tab_labels, "AI Studio tab must be present"
 assert not any("Broker Portal" in label for label in tab_labels), "Broker Portal must remain a separate page"
 assert any(
@@ -574,8 +574,8 @@ with tempfile.TemporaryDirectory() as temp_dir:
         assert not at_admin.exception, f"Admin session threw exception: {at_admin.exception}"
         assert any("AI Estate Admin" in item.value for item in at_admin.title), "Admin dashboard must render"
         admin_tab_labels = [tab.label for tab in at_admin.tabs]
-        assert "👤 User Accounts" in admin_tab_labels, "Admin account overview must render"
-        assert "📊 Valuation Dataset" in admin_tab_labels, (
+        assert "User Accounts" in admin_tab_labels, "Admin account overview must render"
+        assert "Valuation Dataset" in admin_tab_labels, (
             "The authenticated admin dashboard must expose dataset management"
         )
         assert any(
@@ -687,7 +687,7 @@ assert not any(
     button.key == "broker_demo_login_btn" for button in at_broker_login.button
 ), "Homepage broker sign-in must not render a demo login button"
 
-print("\n🎉 ALL STREAMLIT APP TESTS PASSED WITH 100% SUCCESS!")
+print("\nPASS: ALL STREAMLIT APP TESTS PASSED WITH 100% SUCCESS")
 APP_TEST_DIRECTORY.cleanup()
 _APP_TEST_WORKFLOWS_COMPLETED = True
 

@@ -558,9 +558,33 @@ def test_compatible_model_is_loaded_without_retraining(tmp_path, monkeypatch):
 
     monkeypatch.setattr(price_model, "train_model", fail_if_retrained)
     loaded = load_or_train_model(data, model_path=model_path)
+    loaded_without_training = load_or_train_model(
+        data,
+        model_path=model_path,
+        allow_training=False,
+    )
 
     assert loaded["dataset_fingerprint"] == first["dataset_fingerprint"]
     assert loaded["model"] is not None
+    assert loaded_without_training["dataset_fingerprint"] == first["dataset_fingerprint"]
+
+
+def test_missing_model_is_not_trained_when_training_is_disabled(tmp_path, monkeypatch):
+    model_path = tmp_path / "not-trained.joblib"
+
+    def fail_if_trained(*args, **kwargs):
+        raise AssertionError("Training must require explicit permission.")
+
+    monkeypatch.setattr(price_model, "train_model", fail_if_trained)
+
+    with pytest.raises(TrainingDataError, match="Train a model explicitly"):
+        load_or_train_model(
+            _verified_sale_records(50),
+            model_path=model_path,
+            allow_training=False,
+        )
+
+    assert not model_path.exists()
 
 
 def test_incompatible_sklearn_model_is_retrained_from_approved_data(

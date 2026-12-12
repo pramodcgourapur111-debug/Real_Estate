@@ -1,0 +1,9 @@
+{
+  "appId": "com.aiestate.propertyvaluation",
+  "appName": "AI Estate",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "http",
+    "allowNavigation": ["localhost"]
+  }
+}

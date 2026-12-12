@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="64" viewBox="0 0 240 64" role="img" aria-label="AI Estate">
+  <rect width="64" height="64" rx="12" fill="#FFFCF7"/>
+  <path d="M32 10 12 28v26h40V28L32 10Zm-12 36V31l12-11 12 11v15H20Z" fill="#4B2E24"/>
+  <path d="M32 20 20 31h24L32 20Z" fill="#B08D57"/>
+  <text x="78" y="39" fill="#2D1B14" font-family="Georgia, 'Times New Roman', serif" font-size="28" font-weight="700">AI Estate</text>
+</svg>

@@ -8,6 +8,7 @@ import os
 import sys
 import sqlite3
 import hashlib
+import tempfile
 from unittest.mock import patch
 from io import BytesIO
 import numpy as np
@@ -16,6 +17,10 @@ from PIL import Image
 # 1. Test Authentication Subsystem
 print("--- [1/3] Testing Authentication Subsystem ---")
 import auth_manager
+
+AUTH_TEST_DIRECTORY = tempfile.TemporaryDirectory()
+auth_manager.DB_PATH = os.path.join(AUTH_TEST_DIRECTORY.name, "auth.db")
+auth_manager.init_db()
 
 # Test password hashing
 pwd = "SuperSecretPassword123!"
@@ -295,6 +300,9 @@ else:
 # Check land model compatibility without serving synthetic or incompatible artifacts.
 try:
     land_bundle = load_land_model(LAND_MODEL_PATH, allow_synthetic=True)
+except FileNotFoundError as error:
+    assert "Dedicated land model not found" in str(error)
+    print("✔ Land model is not trained; dedicated land valuation remains unavailable")
 except ValueError as error:
     assert "incompatible scikit-learn version" in str(error), (
         f"Unexpected land model failure: {error}"

@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#07111f" />
+    <title>AI Estate</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+        background: #07111f;
+        color: #f8fafc;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html,
+      body,
+      main {
+        width: 100%;
+        height: 100%;
+        min-height: 100%;
+        margin: 0;
+        overflow: hidden;
+      }
+
+      main {
+        height: 100dvh;
+        padding:
+          env(safe-area-inset-top)
+          env(safe-area-inset-right)
+          env(safe-area-inset-bottom)
+          env(safe-area-inset-left);
+      }
+
+      iframe {
+        display: block;
+        width: 100%;
+        height: 100%;
+        border: 0;
+        background: #07111f;
+      }
+
+      #load-error {
+        position: fixed;
+        inset: 0;
+        display: none;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+        background: #07111f;
+      }
+
+      #load-error[aria-hidden="false"] {
+        display: flex;
+      }
+
+      .message {
+        max-width: 420px;
+        text-align: center;
+      }
+
+      .message h1 {
+        font-size: 1.5rem;
+      }
+
+      .message p {
+        color: #cbd5e1;
+        line-height: 1.55;
+      }
+
+      .message button {
+        display: inline-flex;
+        min-height: 48px;
+        align-items: center;
+        justify-content: center;
+        margin-top: 12px;
+        padding: 0 20px;
+        border: 0;
+        border-radius: 12px;
+        background: #2563eb;
+        color: #fff;
+        font: inherit;
+        font-weight: 650;
+        cursor: pointer;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <iframe
+        id="estate-app"
+        title="AI Estate property valuation"
+        src="http://localhost:8501/?embed=true"
+        allow="camera; geolocation; fullscreen"
+        allowfullscreen
+        referrerpolicy="no-referrer"
+      ></iframe>
+    </main>
+    <section id="load-error" aria-hidden="true">
+      <div class="message">
+        <h1>AI Estate is temporarily unavailable</h1>
+        <p>
+          Connect the phone to the development computer with USB debugging,
+          enable ADB port forwarding, and make sure the Streamlit service is
+          running.
+        </p>
+        <button id="retry" type="button">
+          Retry AI Estate
+        </button>
+      </div>
+    </section>
+    <script>
+      const appFrame = document.getElementById("estate-app");
+      const errorPanel = document.getElementById("load-error");
+      const loadTimeout = window.setTimeout(() => {
+        errorPanel.setAttribute("aria-hidden", "false");
+      }, 20000);
+
+      appFrame.addEventListener("error", () => {
+        errorPanel.setAttribute("aria-hidden", "false");
+      });
+
+      appFrame.addEventListener("load", () => {
+        window.clearTimeout(loadTimeout);
+        errorPanel.setAttribute("aria-hidden", "true");
+      });
+
+      document.getElementById("retry").addEventListener("click", () => {
+        errorPanel.setAttribute("aria-hidden", "true");
+        appFrame.src = "http://localhost:8501/?embed=true";
+      });
+    </script>
+  </body>
+</html>

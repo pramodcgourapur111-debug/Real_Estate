@@ -4,7 +4,7 @@ import streamlit as st
 
 st.set_page_config(
     page_title="AI Estate | Broker Portal",
-    page_icon="🏢",
+    page_icon="../assets/ai-estate-logo.svg",
     layout="wide",
     initial_sidebar_state="collapsed",
 )
@@ -44,7 +44,7 @@ from ui_styles import inject_button_visibility_css
 
 inject_button_visibility_css()
 
-st.title("🏢 Broker Portal")
+st.title("Broker Portal")
 st.caption("Publish and manage broker-submitted property listings from your phone or desktop.")
 
 from broker_portal_ui import render_broker_portal

@@ -266,13 +266,13 @@ def render_broker_login_card(redirect_to_portal: bool = False):
     """Renders a sleek, dedicated Broker Authentication Gate card."""
     st.markdown(
         """
-        <div style="max-width: 650px; margin: 30px auto 20px auto; padding: 30px 34px; background: linear-gradient(135deg, rgba(15, 23, 42, 0.95), rgba(30, 41, 59, 0.95)); border: 1px solid rgba(245, 158, 11, 0.35); border-radius: 20px; box-shadow: 0 20px 45px rgba(0, 0, 0, 0.5);">
+        <div style="max-width: 650px; margin: 30px auto 20px auto; padding: 30px 34px; background: #FFFCF7; border: 1px solid #D9C9B4; border-radius: 16px; box-shadow: 0 12px 32px rgba(75,46,36,0.12);">
             <div style="text-align: center; margin-bottom: 22px;">
-                <div style="display: inline-block; background: rgba(245, 158, 11, 0.15); border: 1px solid #f59e0b; border-radius: 50%; padding: 14px 18px; margin-bottom: 10px;">
-                    <span style="font-size: 2rem;">🏢</span>
+                <div style="display: inline-block; background: #E8DCC8; border: 1px solid #C5A880; border-radius: 10px; padding: 10px 14px; margin-bottom: 10px;">
+                    <span style="font-size: 1.25rem; font-weight:700; color:#4B2E24;">AE</span>
                 </div>
-                <h2 style="margin: 0; color: #f8fafc; font-size: 1.65rem; font-weight: 700;">Broker & Agent Portal</h2>
-                <p style="margin: 6px 0 0 0; color: #94a3b8; font-size: 0.92rem;">
+                <h2 style="margin: 0; color: #2D1B14; font-size: 1.65rem; font-weight: 700;">Broker & Agent Portal</h2>
+                <p style="margin: 6px 0 0 0; color: #6B5548; font-size: 0.92rem;">
                     Sign in with your broker account to publish listings, manage property inventory, and access buyer leads.
                 </p>
             </div>
@@ -283,7 +283,7 @@ def render_broker_login_card(redirect_to_portal: bool = False):
 
     auth_col1, auth_col2, auth_col3 = st.columns([1, 4, 1])
     with auth_col2:
-        auth_tab_login, auth_tab_register = st.tabs(["🔑 Broker Login", "📝 Register New Broker Partner"])
+        auth_tab_login, auth_tab_register = st.tabs(["Broker Login", "Register New Broker Partner"])
 
         with auth_tab_login:
             st.markdown("##### Sign In with Registered Broker Credentials")
@@ -299,7 +299,7 @@ def render_broker_login_card(redirect_to_portal: bool = False):
                 key="broker_auth_password",
             )
 
-            if st.button("🔓 Sign In as Broker", type="primary", use_container_width=True, key="broker_login_submit_btn"):
+            if st.button("Sign In as Broker", type="primary", use_container_width=True, key="broker_login_submit_btn"):
                 if not login_id or not login_pwd:
                     st.error("Please enter both identifier and password.")
                 else:
@@ -330,7 +330,7 @@ def render_broker_login_card(redirect_to_portal: bool = False):
 
             reg_pwd = st.text_input("Create Password (min. 6 chars)*", type="password", key="broker_reg_pwd")
 
-            if st.button("📝 Register as Broker Partner", type="primary", use_container_width=True, key="broker_reg_submit_btn"):
+            if st.button("Register as Broker Partner", type="primary", use_container_width=True, key="broker_reg_submit_btn"):
                 ok, msg = register_broker(
                     username=reg_uname,
                     email=reg_email,

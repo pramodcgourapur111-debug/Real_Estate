@@ -239,84 +239,254 @@ def admin_configuration_error() -> str | None:
 
 def _render_home_feature_cards() -> None:
     """Render public-facing feature navigation without model or dataset diagnostics."""
-    with st.container(border=True):
-        hero_copy, hero_note = st.columns([2, 1], gap="large")
-        with hero_copy:
-            st.caption("AI ESTATE · PROPERTY INTELLIGENCE")
-            st.title("Property decisions, made clearer.")
-            st.write(
-                "Explore practical tools for valuing, understanding, improving, "
-                "and marketing property."
-            )
-        with hero_note:
-            st.markdown("#### Your property toolkit")
-            st.write(
-                "Seven connected services for owners, buyers, and real estate "
-                "professionals."
-            )
-
-    st.subheader("Explore services")
     features = [
         (
             "property-valuation",
-            "🏠 AI Property Valuation",
+            "AI Property Valuation",
             "Estimate building values from property details and available local rates.",
         ),
         (
             "land-valuation",
-            "🌿 AI Land Valuation",
+            "AI Land Valuation",
             "Estimate vacant, commercial, or agricultural land using plot details.",
         ),
         (
             "image-analysis",
-            "📸 AI Property Image Analysis",
+            "AI Property Image Analysis",
             "Review visible property and land characteristics from photos.",
         ),
         (
             "listing-marketing",
-            "✍️ Property Listing & Marketing",
+            "Property Listing & Marketing",
             "Prepare professional listing copy using confirmed property facts.",
         ),
         (
             "renovation-estimator",
-            "🛠️ Renovation Cost Estimator",
+            "Renovation Cost Estimator",
             "Explore indicative budgets for property improvement scenarios.",
         ),
         (
             "broker-portal",
-            "🤝 Broker Portal",
+            "Broker Portal",
             "Publish and manage property listings and connect with buyers.",
         ),
         (
             "property-reports",
-            "📄 Property Reports",
+            "Property Reports",
             "Review valuation details and download available property reports.",
         ),
     ]
     authenticated = is_authenticated()
-    for group, column_count in ((features[:3], 3), (features[3:], 4)):
-        columns = st.columns(column_count, gap="medium")
-        for column, (key, title, description) in zip(columns, group):
-            with column:
-                with st.container(border=True):
-                    st.markdown(f"#### {title}")
-                    st.write(description)
-                    if key == "broker-portal":
-                        st.page_link(
-                            "pages/1_Broker_Portal.py",
-                            label="Open Broker Portal",
-                            icon="🏢",
-                            width="stretch",
-                        )
-                    elif st.button(
-                        "Open workspace" if authenticated else "Sign in to continue",
-                        key=f"home_feature_{key}",
+    project_dir = os.path.dirname(os.path.abspath(__file__))
+    living_image = os.path.join(project_dir, "images", "1000102", "living .jpg")
+    hero_background = "none"
+    if os.path.isfile(living_image):
+        with open(living_image, "rb") as image_file:
+            encoded_hero_image = base64.b64encode(image_file.read()).decode("ascii")
+        hero_background = f'url("data:image/jpeg;base64,{encoded_hero_image}")'
+
+    st.markdown(
+        """
+        <style>
+        [data-testid="stSidebar"] {
+            background: linear-gradient(180deg, #FFFCF7 0%, #F5F0E8 100%);
+            border-right: 1px solid #D9C9B4;
+        }
+        [data-testid="stSidebar"] [data-testid="stVerticalBlock"] {
+            gap: 0.42rem;
+        }
+        [data-testid="stSidebar"] .stButton button {
+            width: 100%;
+            min-height: 42px;
+            justify-content: flex-start;
+            text-align: left;
+            border-radius: 10px;
+            border: 1px solid #D9C9B4;
+            background: #FFFCF7;
+            color: #4B2E24;
+            font-size: 0.86rem;
+            white-space: normal;
+            line-height: 1.25;
+        }
+        [data-testid="stSidebar"] .stButton button:hover {
+            background: #E8DCC8;
+            border-color: #C5A880;
+            transform: translateX(2px);
+        }
+        [data-testid="stSidebar"] img {
+            border-radius: 12px;
+            border: 1px solid #D9C9B4;
+            object-fit: cover;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    st.markdown(
+        f"""
+        <style>
+        .st-key-public_home_hero {{
+            position: relative;
+            isolation: isolate;
+            overflow: hidden;
+            border-radius: 24px;
+            padding: 1.2rem;
+            background: #102A38;
+        }}
+        .st-key-public_home_hero::before,
+        .st-key-public_home_hero::after {{
+            content: "";
+            position: absolute;
+            inset: 0;
+            pointer-events: none;
+        }}
+        .st-key-public_home_hero::before {{
+            z-index: 0;
+            inset: -8%;
+            background-image: {hero_background};
+            background-attachment: fixed;
+            background-position: center;
+            background-size: cover;
+            animation: public-home-image-scroll 36s ease-in-out infinite alternate;
+        }}
+        .st-key-public_home_hero::after {{
+            z-index: 1;
+            background: linear-gradient(
+                100deg,
+                rgba(10, 27, 37, 0.94) 0%,
+                rgba(10, 27, 37, 0.78) 58%,
+                rgba(10, 27, 37, 0.36) 100%
+            );
+        }}
+        .st-key-public_home_hero > div {{
+            position: relative;
+            z-index: 2;
+        }}
+        .st-key-public_home_hero h1 {{
+            color: #FFFFFF !important;
+            -webkit-text-fill-color: #FFFFFF !important;
+            font-size: clamp(2.5rem, 5vw, 4.25rem);
+            font-weight: 800;
+            letter-spacing: -0.045em;
+            line-height: 1.06;
+        }}
+        [data-testid="stAppViewContainer"] .st-key-public_home_hero p {{
+            color: #F1F5F4 !important;
+            -webkit-text-fill-color: #F1F5F4 !important;
+        }}
+        .st-key-public_home_hero [data-testid="stCaptionContainer"],
+        .st-key-public_home_hero [data-testid="stCaptionContainer"] * {{
+            color: #BFE6DD !important;
+            -webkit-text-fill-color: #BFE6DD !important;
+        }}
+        [data-testid="stAppViewContainer"] .st-key-public_home_hero .stButton button {{
+            background: #F8F1E7 !important;
+            border-color: #F8F1E7 !important;
+            color: #2D1B14 !important;
+            -webkit-text-fill-color: #2D1B14 !important;
+        }}
+        [data-testid="stAppViewContainer"] .st-key-public_home_hero .stButton button *,
+        [data-testid="stAppViewContainer"] .st-key-public_home_hero .stButton button [data-testid="stMarkdownContainer"] p {{
+            color: #2D1B14 !important;
+            -webkit-text-fill-color: #2D1B14 !important;
+        }}
+        @keyframes public-home-image-scroll {{
+            from {{ transform: scale(1.05) translateX(-1.5%); }}
+            to {{ transform: scale(1.12) translateX(1.5%); }}
+        }}
+        @media (prefers-reduced-motion: reduce) {{
+            .st-key-public_home_hero::before {{
+                animation: none;
+            }}
+        }}
+        @media (max-width: 700px) {{
+            .st-key-public_home_hero {{
+                padding: 0.8rem;
+            }}
+            .st-key-public_home_hero::after {{
+                background: rgba(10, 27, 37, 0.78);
+            }}
+            .st-key-public_home_hero::before {{
+                background-attachment: scroll;
+            }}
+        }}
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    with st.sidebar:
+        st.markdown("### AI Estate")
+        st.caption("Property Intelligence")
+        if os.path.isfile(living_image):
+            st.image(living_image, use_container_width=True)
+        st.markdown("#### Explore")
+        for key, title, description in features:
+            if st.button(title, key=f"sidebar_feature_{key}", width="stretch"):
+                st.session_state["_home_selected_feature"] = title
+                if key == "broker-portal":
+                    st.switch_page("pages/1_Broker_Portal.py")
+                elif authenticated:
+                    st.session_state["view_home_page"] = False
+                st.rerun()
+
+    with st.container(key="public_home_hero"):
+        hero_left, hero_right = st.columns([1.55, 1], gap="large")
+        with hero_left:
+            st.caption("AI ESTATE · PROPERTY INTELLIGENCE")
+            st.title("Real Estate Valuation")
+            st.write(
+                "Discover, evaluate and explore real estate with practical property "
+                "insights for buyers, owners and brokers."
+            )
+            if st.button("Explore property tools", type="primary", width="stretch"):
+                st.session_state["_home_selected_feature"] = "AI Property Valuation"
+                if authenticated:
+                    st.session_state["view_home_page"] = False
+                st.rerun()
+        with hero_right:
+            if os.path.isfile(living_image):
+                st.image(living_image, use_container_width=True)
+            else:
+                st.markdown(
+                    '<div style="min-height:260px;border-radius:16px;background:#E8DCC8;"></div>',
+                    unsafe_allow_html=True,
+                )
+            gallery = st.columns(2, gap="small")
+            kitchen_image = os.path.join(project_dir, "images", "1000102", "kitchen.jpg")
+            bedroom_image = os.path.join(project_dir, "images", "1000102", "bedroom.jpg")
+            for column, image_path in zip(
+                gallery,
+                (kitchen_image, bedroom_image),
+            ):
+                if os.path.isfile(image_path):
+                    with column:
+                        st.image(image_path, use_container_width=True)
+
+    st.subheader("Property tools")
+    for key, title, description in features:
+        with st.container(border=True):
+            left, right = st.columns([3.4, 1], gap="large")
+            with left:
+                st.markdown(f"#### {title}")
+                st.write(description)
+            with right:
+                if key == "broker-portal":
+                    st.page_link(
+                        "pages/1_Broker_Portal.py",
+                        label="Open Broker Portal",
                         width="stretch",
-                    ):
-                        st.session_state["_home_selected_feature"] = title
-                        if authenticated:
-                            st.session_state["view_home_page"] = False
-                        st.rerun()
+                    )
+                elif st.button(
+                    "Open workspace" if authenticated else "Sign in",
+                    key=f"home_feature_{key}",
+                    width="stretch",
+                ):
+                    st.session_state["_home_selected_feature"] = title
+                    if authenticated:
+                        st.session_state["view_home_page"] = False
+                    st.rerun()
 
     selected_feature = st.session_state.get("_home_selected_feature")
     if selected_feature and not authenticated:
@@ -480,14 +650,14 @@ def render_auth_ui(
     )
 
     user_portal, broker_portal, admin_portal = st.tabs(
-        ["👤 User Portal", "🏢 Broker Portal", "🛡️ Admin Portal"]
+        ["User Portal", "Broker Portal", "Admin Portal"]
     )
 
     with user_portal:
         tab_login, tab_register = st.tabs(["Sign in", "Create account"])
 
         with tab_login:
-            st.markdown("#### 👤 User & Homebuyer Portal")
+            st.markdown("#### User & Homebuyer Portal")
             st.caption("Sign in to access AI property valuation, neural photo appraisal, and market reports.")
 
             login_id = st.text_input(
@@ -514,7 +684,7 @@ def render_auth_ui(
                             st.success(f"Welcome back, {result['username']}! Redirecting...")
                             st.rerun()
                         else:
-                            st.error(f"❌ {result}")
+                            st.error(str(result))
 
         with tab_register:
             st.markdown("#### Create your user account")
@@ -564,17 +734,17 @@ def render_auth_ui(
                             else:
                                 st.success(message)
                         else:
-                            st.error(f"❌ {message}")
+                            st.error(str(message))
 
     with broker_portal:
-        st.markdown("#### 🏢 Verified Broker & Partner Portal")
+        st.markdown("#### Verified Broker & Partner Portal")
         st.caption("Publish verified listings, use the live on-site camera, manage inventory, and connect with buyers.")
         import broker_auth_manager
 
         broker_auth_manager.render_broker_login_card(redirect_to_portal=True)
 
     with admin_portal:
-        st.markdown("#### 🛡️ Administrator Governance Portal")
+        st.markdown("#### Administrator Governance Portal")
         st.caption("System oversight, registered broker & user directory, and listing moderation.")
 
         st.caption("Server-provisioned administrator account:")
@@ -739,7 +909,7 @@ def render_user_navbar():
             unsafe_allow_html=True,
         )
     with nav_col2:
-        if st.button("🏠 Home", key="nav_home_btn", use_container_width=True, help="Explore the public home page and market pulse"):
+        if st.button("Home", key="nav_home_btn", use_container_width=True, help="Explore the public home page and market pulse"):
             st.session_state["view_home_page"] = True
             st.rerun()
     with nav_col3:

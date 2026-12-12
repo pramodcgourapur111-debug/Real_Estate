@@ -385,7 +385,7 @@ def _render_listing_gallery(listing: dict[str, Any]) -> None:
             with thumbnail_columns[photo_index - offset]:
                 st.image(photo["bytes"], width="stretch")
                 st.button(
-                    f"View image {photo_index + 1}",
+                    f"{photo_index + 1}",
                     key=f"broker_gallery_thumbnail_{listing_id}_{photo_index}",
                     type="secondary",
                     use_container_width=True,
@@ -409,15 +409,15 @@ def render_broker_portal(
 
     _, top_c2 = st.columns([5, 1])
     with top_c2:
-        if st.button("🚪 Logout Broker", key="broker_portal_logout_btn", help="Sign out of the broker workspace", use_container_width=True):
+        if st.button("Logout Broker", key="broker_portal_logout_btn", help="Sign out of the broker workspace", use_container_width=True):
             broker_auth_manager.logout_broker()
 
     publish_tab, manage_tab, analytics_tab, valuation_tools_tab = st.tabs(
         [
-            "➕ Publish New Property",
-            "📋 My Broker Listings & Leads",
-            "📊 Portfolio Analytics",
-            "🧾 Evidence-first Valuation Tools",
+            "Publish New Property",
+            "My Broker Listings & Leads",
+            "Portfolio Analytics",
+            "Evidence-first Valuation Tools",
         ]
     )
 
@@ -458,6 +458,7 @@ def _render_broker_valuation_workspace() -> None:
             model_bundle = load_or_train_model(
                 approved_sales,
                 model_path=VERIFIED_MODEL_PATH,
+                allow_training=False,
             )
         except (
             OSError,
@@ -468,6 +469,8 @@ def _render_broker_valuation_workspace() -> None:
             AttributeError,
         ) as error:
             model_error = str(error)
+    if model_bundle is None:
+        st.session_state.pop("broker_batch_valuation_result", None)
     readiness = assess_valuation_readiness(
         approved_sales,
         model_bundle,
@@ -675,7 +678,7 @@ def _render_publish_form(
     current_broker: dict | None = None,
 ):
     """Render the interactive property submission form with Leaflet location & camera capture."""
-    st.subheader("1. 📸 Live On-Site Camera & Property Photo Studio")
+    st.subheader("1. Live On-Site Camera & Property Photo Studio")
     st.caption("Capture photos live on-site with your phone or laptop camera, or upload high-resolution images. Our vision engine assesses clarity and lighting automatically.")
 
     if "broker_camera_gallery" not in st.session_state:
@@ -684,13 +687,13 @@ def _render_publish_form(
     photo_col1, photo_col2 = st.columns([1.2, 1.0])
     
     with photo_col1:
-        st.markdown("##### 📱 Live On-Site Camera Capture")
+        st.markdown("##### Live On-Site Camera Capture")
         camera_scene = st.selectbox(
             "Select Room / Scene Tag:",
             ["Living Room", "Master Bedroom", "Modern Kitchen", "Bathroom", "Exterior Facade", "Balcony View", "Dining Area"],
             key="broker_camera_scene_tag",
         )
-        camera_photo = st.camera_input("📸 Click Live Property Photo (Mobile / Laptop Camera)", key="broker_live_camera_input")
+        camera_photo = st.camera_input("Capture Live Property Photo (Mobile / Laptop Camera)", key="broker_live_camera_input")
         
         if camera_photo is not None:
             c_add1, c_add2 = st.columns([1, 1])
@@ -709,11 +712,11 @@ def _render_publish_form(
                     st.success(f"Added {camera_scene} photo to listing gallery!")
                     st.rerun()
             with c_add2:
-                if st.button("🗑️ Clear Live Camera", key="btn_clear_live_camera", use_container_width=True):
+                if st.button("Clear Live Camera", key="btn_clear_live_camera", use_container_width=True):
                     st.rerun()
     
     with photo_col2:
-        st.markdown("##### 📁 Upload High-Res Property Files")
+        st.markdown("##### Upload High-Resolution Property Files")
         uploaded_photos = st.file_uploader(
             "Upload Photos (Living, Bedroom, Kitchen, Exterior)",
             type=["jpg", "jpeg", "png", "webp"],
@@ -721,7 +724,7 @@ def _render_publish_form(
             key="broker_file_uploader",
         )
         if st.session_state.broker_camera_gallery:
-            if st.button("🗑️ Clear All Camera Photos", key="btn_clear_all_camera_gallery"):
+            if st.button("Clear All Camera Photos", key="btn_clear_all_camera_gallery"):
                 st.session_state.broker_camera_gallery = []
                 st.rerun()
 
@@ -765,7 +768,7 @@ def _render_publish_form(
                     )
 
     st.markdown("---")
-    st.subheader("2. 📍 Pin Live Location via Interactive Leaflet Map")
+    st.subheader("2. Pin Location via Interactive Leaflet Map")
     st.caption("Click anywhere on the interactive map to precisely pin the building entrance or plot boundaries.")
 
     # Geolocation session state
@@ -836,18 +839,19 @@ def _render_publish_form(
     broker_leaflet_map = folium.Map(
         location=[curr_lat, curr_lon],
         zoom_start=15,
+        tiles=None,
         control_scale=True,
     )
     folium.TileLayer(
         tiles="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
         attr="Tiles © Esri",
         name="Satellite Imagery",
-        show=True,
+        show=False,
     ).add_to(broker_leaflet_map)
     folium.TileLayer(
         "OpenStreetMap",
         name="Street Map",
-        show=False,
+        show=True,
     ).add_to(broker_leaflet_map)
 
     # Marker for the current pinned property
@@ -912,10 +916,10 @@ def _render_publish_form(
             on_change=_sync_broker_pin_from_coordinate_inputs,
         )
     with coord_display_c3:
-        st.markdown(f"**Reverse Geocoded Location:**  \n📍 `{geo_details.get('full_address') or 'Coordinates selected'}`")
+        st.markdown(f"**Reverse Geocoded Location:**  \n`{geo_details.get('full_address') or 'Coordinates selected'}`")
 
     st.markdown("---")
-    st.subheader("3. 📝 Property Specifications & Commercials")
+    st.subheader("3. Property Specifications & Commercial Details")
 
     spec_c1, spec_c2 = st.columns(2)
     with spec_c1:
@@ -1138,7 +1142,7 @@ def _render_publish_form(
     if address_search_notice:
         st.info(address_search_notice)
 
-    if st.button("📍 Set map from property address", key="broker_geocode_property_address"):
+    if st.button("Set map from property address", key="broker_geocode_property_address"):
         try:
             result = _geocode_broker_property_address(
                 address_text,
@@ -1271,7 +1275,7 @@ def _render_publish_form(
         )
 
     st.markdown("---")
-    st.subheader("4. 👤 Broker / Agency Credentials")
+    st.subheader("4. Broker / Agency Credentials")
     st.caption("Review the contact and registration details from your authenticated broker profile.")
 
     broker_name_default = (current_broker or {}).get("full_name") or ""
@@ -1343,7 +1347,7 @@ def _render_publish_form(
 
     st.markdown("---")
     # Submit button
-    if st.button("🚀 Publish Broker Listing to Main Dashboard", type="primary", use_container_width=True, key="broker_publish_btn"):
+    if st.button("Publish Broker Listing to Main Dashboard", type="primary", use_container_width=True, key="broker_publish_btn"):
         # Validations
         if not prop_title.strip():
             st.error("Please enter a property title.")
@@ -1614,7 +1618,7 @@ def _render_portfolio_listing_summary(item: dict[str, Any]) -> None:
             )
             if value != "Not provided"
         )
-        st.caption(f"📍 {location or 'Location not provided'}")
+        st.caption(f"Location: {location or 'Location not provided'}")
     with price_column:
         st.metric("Asking price", price_text)
         st.caption(f"{area_text} · {rate_text}")
@@ -1622,7 +1626,7 @@ def _render_portfolio_listing_summary(item: dict[str, Any]) -> None:
 
 def _render_listings_management(usd_inr_rate: float | None, current_broker: dict | None = None):
     """Render list of broker listings with status update, scope filtering, and delete capabilities."""
-    st.subheader("📋 Broker Property Portfolio & Leads")
+    st.subheader("Broker Property Portfolio & Leads")
     all_listings = broker_manager.get_all_broker_listings()
 
     if not all_listings:
@@ -1794,12 +1798,12 @@ def _render_listings_management(usd_inr_rate: float | None, current_broker: dict
                         ),
                         attr="Tiles © Esri",
                         name="Satellite imagery",
-                        show=True,
+                        show=False,
                     ).add_to(edit_map)
                     folium.TileLayer(
                         "OpenStreetMap",
                         name="Street map",
-                        show=False,
+                        show=True,
                     ).add_to(edit_map)
                     folium.Marker(
                         [edit_latitude, edit_longitude],
@@ -1866,7 +1870,7 @@ def _render_listings_management(usd_inr_rate: float | None, current_broker: dict
                         else:
                             st.error("This listing could not be found; its location was not changed.")
 
-                if st.button("🗑️ Delete Listing", key=f"del_btn_{listing_id}", type="secondary"):
+                if st.button("Delete Listing", key=f"del_btn_{listing_id}", type="secondary"):
                     broker_manager.delete_broker_listing(listing_id)
                     st.warning(f"Listing {listing_id} deleted.")
                     st.rerun()
@@ -1876,7 +1880,7 @@ def _render_listings_management(usd_inr_rate: float | None, current_broker: dict
 
 def _render_broker_analytics(usd_inr_rate: float | None):
     """Render broker portfolio analytics, price distributions, and inventory summary."""
-    st.subheader("📊 Broker Portfolio & Performance Analytics")
+    st.subheader("Broker Portfolio & Performance Analytics")
     listings = broker_manager.get_all_broker_listings()
 
     if not listings:
@@ -2144,10 +2148,10 @@ def render_broker_listings_in_dashboard(
     usd_inr_rate: float | None = None,
 ):
     """
-    Renders broker listings inside the Main Dashboard under '🏡 Nearby Properties & Land for Sale'.
+    Renders broker listings inside the Main Dashboard under "Nearby Properties & Land for Sale".
     Includes direct contact buttons (Call, WhatsApp), submitted location pins, and photo-quality cues.
     """
-    st.subheader("🏢 Broker Direct Listings (Location Tagged)")
+    st.subheader("Broker Direct Listings (Location Tagged)")
     st.caption(
         "Properties uploaded by brokers with location pins, submitted photos, "
         "and direct contact details."
@@ -2193,17 +2197,10 @@ def render_broker_listings_in_dashboard(
         )
 
     if not nearby_brokers and not search_query and not nearby_search_active:
-        st.info(f"No broker listings within {radius_km:.1f} km of the selected location. Showing all active broker listings below.")
-        nearby_brokers = broker_manager.get_all_broker_listings(status="Active")
-        for item in nearby_brokers:
-            try:
-                item["distance_km"] = round(geodesic((target_lat, target_lon), (float(item["latitude"]), float(item["longitude"]))).kilometers, 2)
-            except (KeyError, TypeError, ValueError, OverflowError) as error:
-                item.pop("distance_km", None)
-                st.warning(
-                    f"Distance is unavailable for broker listing "
-                    f"{_display_value(item.get('listing_id'))}: {error}"
-                )
+        st.info(
+            f"No available properties found within the selected radius "
+            f"({radius_km:.1f} km)."
+        )
 
     result_description = (
         f"within {radius_km:.1f} km"
@@ -2238,9 +2235,9 @@ def render_broker_listings_in_dashboard(
         )
         distance_val = _listing_number(listing.get("distance_km"))
         distance_badge = (
-            f"📍 {distance_val:.2f} km away"
+            f"{distance_val:.2f} km away"
             if distance_val is not None
-            else "🔎 Search match"
+            else "Search match"
         )
         location_text = ", ".join(
             display
@@ -2285,12 +2282,23 @@ def render_broker_listings_in_dashboard(
                 if broker_verified:
                     listing_badges.insert(1, "Verified broker")
                 st.caption(" · ".join(listing_badges))
-                st.text(title)
-                st.text(f"📍 {location_text or 'Location not provided'}")
+                st.markdown(
+                    f"<div class='ae-property-title'>{html.escape(title)}</div>",
+                    unsafe_allow_html=True,
+                )
+                st.markdown(
+                    f"<div class='ae-property-meta'><strong>Location:</strong> "
+                    f"{html.escape(location_text or 'Location not provided')}</div>",
+                    unsafe_allow_html=True,
+                )
             with price_col:
                 st.metric(price_label, price_text)
                 st.caption(f"{rate_text} · {area_text}")
-                st.text(f"Status: {listing_status}")
+                st.markdown(
+                    f"<div class='ae-property-meta'><strong>Status:</strong> "
+                    f"{html.escape(listing_status)}</div>",
+                    unsafe_allow_html=True,
+                )
 
             p_col, info_col, contact_col = st.columns([1.15, 1.8, 1.05])
             with p_col:
@@ -2309,28 +2317,42 @@ def render_broker_listings_in_dashboard(
                     st.caption("Photo quality analysis unavailable.")
 
             with info_col:
-                st.text(
-                    f"{_display_value(listing.get('property_type'))}"
-                    f" · {_display_value(listing.get('listing_type'))}"
+                property_type = _display_value(listing.get("property_type"))
+                listing_type = _display_value(listing.get("listing_type"))
+                bedrooms = _display_value(listing.get("bedrooms"))
+                bathrooms = _display_value(listing.get("bathrooms"))
+                furnishing = _display_value(listing.get("furnishing"))
+                floor = _display_value(listing.get("floor"))
+                total_floors = _display_value(listing.get("total_floors"))
+                st.markdown(
+                    f"<div class='ae-property-meta'>{html.escape(property_type)} · "
+                    f"{html.escape(listing_type)}</div>",
+                    unsafe_allow_html=True,
                 )
-                st.text(
-                    f"Specs: {_display_value(listing.get('bedrooms'))} "
-                    f"bedrooms · {_display_value(listing.get('bathrooms'))} "
-                    f"bathrooms · {_display_value(listing.get('furnishing'))}"
+                st.markdown(
+                    f"<div class='ae-property-meta'><strong>Specs:</strong> "
+                    f"{html.escape(bedrooms)} bedrooms · {html.escape(bathrooms)} "
+                    f"bathrooms · {html.escape(furnishing)}</div>",
+                    unsafe_allow_html=True,
                 )
-                st.text(
-                    f"Floor: {_display_value(listing.get('floor'))}"
-                    f" / {_display_value(listing.get('total_floors'))}"
+                st.markdown(
+                    f"<div class='ae-property-meta'><strong>Floor:</strong> "
+                    f"{html.escape(floor)} / {html.escape(total_floors)}</div>",
+                    unsafe_allow_html=True,
                 )
                 description = _display_value(listing.get("description"))
                 st.caption("Description")
                 if description != "Not provided":
                     description_key = f"_broker_description_expanded_{card_key}"
                     expanded = st.session_state.get(description_key, False)
-                    st.text(
+                    shown_description = (
                         description
                         if expanded or len(description) <= 320
                         else f"{description[:320].rstrip()}…"
+                    )
+                    st.markdown(
+                        f"<div class='ae-property-meta'>{html.escape(shown_description)}</div>",
+                        unsafe_allow_html=True,
                     )
                     if len(description) > 320:
                         st.button(
@@ -2352,32 +2374,43 @@ def render_broker_listings_in_dashboard(
                         if _display_value(amenity) != "Not provided"
                     )
                     if amenity_text:
-                        st.text(f"Amenities: {amenity_text}")
+                        st.markdown(
+                            f"<div class='ae-property-meta'><strong>Amenities:</strong> "
+                            f"{html.escape(amenity_text)}</div>",
+                            unsafe_allow_html=True,
+                        )
                 _render_complete_listing_details(listing)
 
             with contact_col:
                 broker_name = _display_value(listing.get("broker_name"))
                 broker_phone = _display_value(listing.get("broker_phone"))
                 broker_agency = _display_value(listing.get("broker_agency"))
-                st.text(f"Broker: {broker_name}")
-                st.text(f"Agency: {broker_agency}")
+                st.markdown(
+                    f"<div class='ae-property-meta'><strong>Broker:</strong> "
+                    f"{html.escape(broker_name)}</div>",
+                    unsafe_allow_html=True,
+                )
+                st.markdown(
+                    f"<div class='ae-property-meta'><strong>Agency:</strong> "
+                    f"{html.escape(broker_agency)}</div>",
+                    unsafe_allow_html=True,
+                )
                 if broker_phone != "Not provided":
-                    st.text(f"Phone: {broker_phone}")
+                    st.markdown(
+                        f"<div class='ae-property-meta'><strong>Phone:</strong> "
+                        f"{html.escape(broker_phone)}</div>",
+                        unsafe_allow_html=True,
+                    )
                 if broker_verified:
                     st.success("Broker verification recorded")
                 contact_links = _property_contact_links(listing)
                 if contact_links:
-                    contact_columns = st.columns(
-                        min(3, len(contact_links)),
-                        gap="small",
-                    )
-                    for contact_index, (label, href) in enumerate(contact_links):
-                        with contact_columns[contact_index % len(contact_columns)]:
-                            st.link_button(
-                                label,
-                                href,
-                                width="stretch",
-                            )
+                    for label, href in contact_links:
+                        st.link_button(
+                            label,
+                            href,
+                            width="stretch",
+                        )
                 if not any(label == "Call Property Agent" for label, _ in contact_links):
                     st.caption("Agent phone number not provided.")
                 if not any(label == "Send Email" for label, _ in contact_links):
@@ -2438,9 +2471,14 @@ def render_broker_listings_in_dashboard(
                         and -90 <= map_latitude <= 90
                         and -180 <= map_longitude <= 180
                     ):
+                        nearby_brokers = broker_manager.get_nearby_broker_listings(
+                            map_latitude,
+                            map_longitude,
+                            radius_km=radius_km,
+                        )
                         property_map = folium.Map(
                             location=[map_latitude, map_longitude],
-                            zoom_start=16,
+                            zoom_start=15,
                             tiles=None,
                             control_scale=True,
                         )
@@ -2451,35 +2489,52 @@ def render_broker_listings_in_dashboard(
                             ),
                             attr="Tiles © Esri",
                             name="Satellite imagery",
-                            show=True,
+                            show=False,
                         ).add_to(property_map)
                         folium.TileLayer(
                             "OpenStreetMap",
                             name="Street map",
-                            show=False,
+                            show=True,
                         ).add_to(property_map)
+                        folium.LayerControl(collapsed=True).add_to(property_map)
                         folium.Circle(
-                            [target_lat, target_lon],
+                            [map_latitude, map_longitude],
                             radius=radius_km * 1000,
-                            color="#10b981",
+                            color="#795548",
                             weight=2,
                             fill=True,
                             fill_opacity=0.08,
                             tooltip=f"Nearby search radius: {radius_km:.1f} km",
                         ).add_to(property_map)
+                        selected_title = html.escape(
+                            str(listing.get("title") or "Selected property")
+                        )
+                        selected_area = html.escape(
+                            ", ".join(
+                                str(value).strip()
+                                for value in (
+                                    listing.get("address"),
+                                    listing.get("locality"),
+                                    listing.get("area_name") or listing.get("area"),
+                                    listing.get("city"),
+                                    listing.get("state"),
+                                    listing.get("pincode"),
+                                )
+                                if value and str(value).strip()
+                            )
+                        )
                         folium.Marker(
-                            [target_lat, target_lon],
-                            tooltip=html.escape(str(listing.get("title", "Property"))),
+                            [map_latitude, map_longitude],
+                            tooltip=f"{selected_title} · {selected_area}",
                             popup=folium.Popup(
-                                f"<b>{html.escape(str(listing.get('title', 'Property')))}</b><br>"
-                                f"{html.escape(str(listing.get('address', '')))}, "
-                                f"{html.escape(str(listing.get('city', '')))}<br>"
-                                f"{target_lat:.6f}, {target_lon:.6f}",
+                                f"<b>{selected_title}</b><br>"
+                                f"Area / layout / city: {selected_area or 'Not provided'}<br>"
+                                f"{map_latitude:.6f}, {map_longitude:.6f}",
                                 max_width=320,
                             ),
-                            icon=folium.Icon(color="red", icon="home", prefix="fa"),
+                            icon=folium.Icon(color="darkred", icon="home", prefix="fa"),
                         ).add_to(property_map)
-                        map_bounds = [[target_lat, target_lon]]
+                        map_bounds = [[map_latitude, map_longitude]]
                         skipped_listing_markers = 0
                         marker_error = None
                         for nearby_listing in nearby_brokers:
@@ -2522,7 +2577,11 @@ def render_broker_listings_in_dashboard(
                                     str(value).strip()
                                     for value in (
                                         nearby_listing.get("address"),
+                                        nearby_listing.get("locality"),
+                                        nearby_listing.get("area_name")
+                                        or nearby_listing.get("area"),
                                         nearby_listing.get("city"),
+                                        nearby_listing.get("state"),
                                     )
                                     if value
                                 )
@@ -2547,11 +2606,15 @@ def render_broker_listings_in_dashboard(
                                 f"<b>{nearby_title}</b><br>"
                                 f"{nearby_type} · "
                                 f"{html.escape(nearby_price_text)}"
-                                f"<br>{nearby_address}<br>{nearby_distance_text}"
+                                f"<br>Area / layout / city: {nearby_address}"
+                                f"<br>{nearby_distance_text}"
                             )
                             folium.Marker(
                                 [nearby_latitude, nearby_longitude],
-                                tooltip=f"{nearby_type}: {nearby_title}",
+                                tooltip=(
+                                    f"{nearby_type}: {nearby_title} · "
+                                    f"{nearby_address}"
+                                ),
                                 popup=folium.Popup(nearby_popup, max_width=320),
                                 icon=folium.Icon(
                                     color=marker_color,
@@ -2570,8 +2633,6 @@ def render_broker_listings_in_dashboard(
                             f"Showing {len(nearby_brokers)} active broker "
                             f"listing(s) within {radius_km:.1f} km."
                         )
-                        if len(map_bounds) > 1:
-                            property_map.fit_bounds(map_bounds)
                         st.markdown("**Property location and surrounding area**")
                         st.caption(
                             f"Broker-uploaded location: "

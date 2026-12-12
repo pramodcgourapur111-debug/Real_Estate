@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">AI Estate</string>
+    <string name="title_activity_main">AI Estate</string>
+    <string name="package_name">com.aiestate.propertyvaluation</string>
+    <string name="custom_url_scheme">com.aiestate.propertyvaluation</string>
+</resources>

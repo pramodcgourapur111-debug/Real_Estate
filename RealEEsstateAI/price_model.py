@@ -2041,8 +2041,9 @@ def load_or_train_model(
     model_path: str | os.PathLike[str] = MODEL_PATH,
     *,
     force_retrain: bool = False,
+    allow_training: bool = True,
 ) -> dict[str, Any]:
-    """Load only a model trained on this exact validated INR dataset."""
+    """Load a compatible model, optionally training when no valid artifact exists."""
     features, target, _ = _prepare_training_data(data)
     fingerprint = _dataset_fingerprint(features, target)
     path = Path(model_path)
@@ -2065,6 +2066,11 @@ def load_or_train_model(
             target=target,
         ):
             return bundle
+    if not allow_training:
+        raise TrainingDataError(
+            "No compatible trained model is available. Train a model explicitly "
+            "from the administrator dashboard."
+        )
     return train_model(data, model_path=path)
 
 

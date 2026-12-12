@@ -105,9 +105,9 @@ def _friendly_valuation_error(error: Exception, *, is_land: bool) -> str:
 
 st.set_page_config(
     page_title="AI Estate | Property Valuation",
-    page_icon="🏠",
+    page_icon="assets/ai-estate-logo.svg",
     layout="wide",
-    initial_sidebar_state="collapsed"
+    initial_sidebar_state="expanded"
 )
 
 st.markdown(
@@ -169,10 +169,19 @@ from auth_manager import require_authentication, render_user_navbar, render_auth
 if not require_authentication(background_image):
     st.stop()
 
+if not st.session_state.get("_ml_cleanup_status_reset_v1"):
+    for cached_key in (
+        "latest_image_valuation_result",
+        "broker_batch_valuation_result",
+        "visual_land_training_result",
+    ):
+        st.session_state.pop(cached_key, None)
+    st.session_state["_ml_cleanup_status_reset_v1"] = True
+
 if st.session_state.get("view_home_page", False):
     c_dash, _ = st.columns([1, 4])
     with c_dash:
-        if st.button("⬅️ Return to My Dashboard", key="btn_return_from_home", type="primary"):
+        if st.button("Return to My Dashboard", key="btn_return_from_home", type="primary"):
             st.session_state["view_home_page"] = False
             st.rerun()
     render_auth_ui(background_image, force_render=True)
@@ -403,10 +412,6 @@ def update_micro_location_score(coordinates):
     if not coordinates:
         st.session_state["micro_location_lookup"] = None
         st.session_state["micro_location_status"] = "unavailable"
-        st.warning(
-            "Nearby amenity information is unavailable because this location "
-            "has no valid coordinates. You can still estimate the plot value."
-        )
         return False
     try:
         nearby_results = cached_nearby_amenities(*coordinates)
@@ -415,11 +420,6 @@ def update_micro_location_score(coordinates):
         st.session_state["micro_location_lookup"] = None
         st.session_state["micro_location_status"] = "unavailable"
         st.session_state["micro_location_error"] = str(error)
-        st.warning(
-            "Live nearby amenity information is unavailable; the micro-location "
-            "score is not applied. Land valuation can continue using the selected "
-            "location and available rate table."
-        )
         return False
 
     st.session_state.micro_location_lookup = {
@@ -760,13 +760,13 @@ def make_nearby_listings_map(
         import broker_manager
         nearby_broker_props = broker_manager.get_nearby_broker_listings(latitude, longitude, radius_km=15.0)
         if nearby_broker_props:
-            broker_layer = folium.FeatureGroup(name="🏢 Verified Broker Direct Listings", show=True)
+            broker_layer = folium.FeatureGroup(name="Verified Broker Direct Listings", show=True)
             for b_prop in nearby_broker_props:
                 b_price_str = format_indian_rupees(float(b_prop.get("price_inr", 0)))
                 b_popup = (
                     f"<div style='min-width: 220px; font-family: sans-serif;'>"
-                    f"<span style='background:#10b981; color:white; padding:3px 8px; border-radius:4px; font-size:11px; font-weight:bold;'>🏢 VERIFIED BROKER</span> "
-                    f"<span style='background:#3b82f6; color:white; padding:3px 8px; border-radius:4px; font-size:11px;'>📍 LEAFLET PIN</span>"
+                    f"<span style='background:#2F6B4F; color:white; padding:3px 8px; border-radius:4px; font-size:11px; font-weight:bold;'>VERIFIED BROKER</span> "
+                    f"<span style='background:#795548; color:white; padding:3px 8px; border-radius:4px; font-size:11px;'>LEAFLET PIN</span>"
                     f"<h4 style='margin:8px 0 4px 0; color:#1e293b;'>{escape(b_prop.get('title', 'Property'))}</h4>"
                     f"<div style='color:#10b981; font-size:16px; font-weight:bold;'>{escape(b_price_str)}</div>"
                     f"<div style='color:#475569; font-size:12px; margin:4px 0;'>"
@@ -779,7 +779,7 @@ def make_nearby_listings_map(
                 )
                 folium.Marker(
                     [float(b_prop["latitude"]), float(b_prop["longitude"])],
-                    tooltip=f"🏢 {b_prop.get('title')} ({b_price_str})",
+                    tooltip=f"{b_prop.get('title')} ({b_price_str})",
                     popup=folium.Popup(b_popup, max_width=320),
                     icon=folium.Icon(color="purple", icon="briefcase", prefix="fa"),
                 ).add_to(broker_layer)
@@ -1588,98 +1588,8 @@ def ensure_indian_valuation_location(country):
 # PROFESSIONAL CSS
 # ============================================================
 
-dark_glass_theme = st.toggle(
-    "Dark glass theme",
-    value=False,
-    key="dark_glass_theme",
-)
-
+st.session_state.pop("dark_glass_theme", None)
 dark_theme_css = ""
-if dark_glass_theme:
-    dark_theme_css = """
-    .stApp {
-        background:
-            radial-gradient(circle at 8% 8%, rgba(37,99,235,.2), transparent 30%),
-            radial-gradient(circle at 95% 35%, rgba(16,185,129,.1), transparent 25%),
-            #0b1220 !important;
-    }
-    [data-testid="stAppViewContainer"] {
-        --text-color: #e5edf8;
-        --secondary-text-color: #aab8cb;
-        color: #e5edf8 !important;
-    }
-    [data-testid="stAppViewContainer"] [data-testid="stMarkdownContainer"],
-    [data-testid="stAppViewContainer"] [data-testid="stCaptionContainer"],
-    [data-testid="stAppViewContainer"] [data-testid="stWidgetLabel"],
-    [data-testid="stAppViewContainer"] [data-testid="stMetricLabel"],
-    [data-testid="stAppViewContainer"] [data-testid="stMetricValue"],
-    [data-testid="stAppViewContainer"] [data-testid="stMetricDelta"],
-    [data-testid="stAppViewContainer"] [data-testid="stTable"],
-    [data-testid="stAppViewContainer"] [data-testid="stDataFrame"],
-    [data-testid="stAppViewContainer"] [data-testid="stAlert"] {
-        color: #e5edf8 !important;
-    }
-    [data-testid="stAppViewContainer"] [data-testid="stMarkdownContainer"] p,
-    [data-testid="stAppViewContainer"] [data-testid="stCaptionContainer"] *,
-    [data-testid="stAppViewContainer"] [data-testid="stWidgetLabel"] *,
-    [data-testid="stAppViewContainer"] [data-testid="stMetricLabel"] *,
-    [data-testid="stAppViewContainer"] [data-testid="stMetricValue"] *,
-    [data-testid="stAppViewContainer"] [data-testid="stMetricDelta"] *,
-    [data-testid="stAppViewContainer"] [data-testid="stAlert"] p {
-        color: #e5edf8 !important;
-        -webkit-text-fill-color: #e5edf8 !important;
-    }
-    [data-testid="stAppViewContainer"] button[data-baseweb="tab"] {
-        color: #cbd5e1 !important;
-        -webkit-text-fill-color: #cbd5e1 !important;
-    }
-    [data-testid="stAppViewContainer"] button[data-baseweb="tab"][aria-selected="true"] {
-        color: #60a5fa !important;
-        -webkit-text-fill-color: #60a5fa !important;
-    }
-    [data-testid="stAppViewContainer"] input,
-    [data-testid="stAppViewContainer"] textarea,
-    [data-testid="stAppViewContainer"] [data-baseweb="select"] > div {
-        color: #e5edf8 !important;
-        background-color: rgba(15,23,42,.82) !important;
-        border-color: rgba(148,163,184,.28) !important;
-    }
-    header[data-testid="stHeader"] {
-        background: rgba(11,18,32,.78) !important;
-    }
-    .topbar {
-        background: rgba(15,23,42,.78) !important;
-        border-color: rgba(148,163,184,.24) !important;
-    }
-    .hero-shell {
-        background:
-            radial-gradient(circle at 8% 2%, rgba(16,185,129,.2), transparent 36%),
-            linear-gradient(120deg, #0b172a 0%, #123149 62%, #104b49 100%) !important;
-        border-color: rgba(148,163,184,.24) !important;
-    }
-    .hero-copy, .metric-card {
-        background: rgba(255,255,255,.07) !important;
-        border-color: rgba(255,255,255,.14) !important;
-    }
-    .showcase-card {
-        background: rgba(255,255,255,.09) !important;
-        border-color: rgba(255,255,255,.17) !important;
-    }
-    .user-nav-box {
-        border-color: rgba(148,212,202,.22) !important;
-    }
-    div[data-testid="stVerticalBlockBorderWrapper"] {
-        background: rgba(15,23,42,.68) !important;
-        border-color: rgba(148,163,184,.24) !important;
-    }
-    .main-title {
-        background-image: linear-gradient(135deg,#f8fafc 8%,#60a5fa 55%,#6ee7b7 100%) !important;
-    }
-    .subtitle, .metric-value, .metric-label, .summary-value, .summary-label {
-        color: #e5edf8 !important;
-    }
-    .top-context, .top-context-kicker { color: #cbd5e1 !important; }
-    """
 
 background_css = ""
 
@@ -1705,9 +1615,9 @@ else:
 
     background_css = """
     background:
-        radial-gradient(circle at top left, rgba(20, 121, 232, 0.12), transparent 28%),
-        radial-gradient(circle at right center, rgba(14, 165, 233, 0.10), transparent 25%),
-        #F7F9FC;
+        radial-gradient(circle at top left, rgba(197, 168, 128, 0.14), transparent 28%),
+        radial-gradient(circle at right center, rgba(176, 141, 87, 0.10), transparent 25%),
+        #F5F0E8;
     """
 
 
@@ -1902,7 +1812,7 @@ st.markdown(
         line-height: 1.04;
         margin-bottom: 8px;
         text-shadow: 0 1px 0 rgba(255, 255, 255, 0.4);
-        background: linear-gradient(135deg, #0f172a 8%, #0f66d0 48%, #60a5fa 100%);
+        background: linear-gradient(135deg, #2D1B14 8%, #4B2E24 55%, #795548 100%);
         -webkit-background-clip: text;
         background-clip: text;
         -webkit-text-fill-color: transparent;
@@ -2377,13 +2287,6 @@ st.markdown(
         }}
     }}
 
-    .st-key-dark_glass_theme {{
-        width: 100%;
-        display: flex;
-        justify-content: flex-end;
-        margin-bottom: 2px;
-    }}
-
     .topbar {{
         min-height: 66px;
         padding: 12px 18px;
@@ -2526,7 +2429,7 @@ st.markdown(
         min-height: 100%;
         padding: 22px;
         border-color: rgba(255, 255, 255, 0.17);
-        background: linear-gradient(150deg, rgba(255,255,255,.12), rgba(15,23,42,.22));
+        background: linear-gradient(150deg, #173b49, #0f172a) !important;
         box-shadow: inset 0 1px 0 rgba(255,255,255,.1);
         backdrop-filter: blur(16px);
         animation: studio-arrive 760ms ease both;
@@ -2684,7 +2587,7 @@ st.markdown(
     '''
     <div class="topbar">
         <div class="brand-mark">
-            <span class="brand-badge">🏠</span>
+            <span class="brand-badge">AI</span>
             <span>AI Estate</span>
         </div>
         <div class="top-context">
@@ -3362,9 +3265,9 @@ if selected_coordinates is not None:
     with map_controls_col1:
         broker_map_radius_km = st.select_slider(
             "Nearby property radius",
-            options=[1.5, 3.0, 5.0, 10.0, 20.0],
-            value=5.0,
-            format_func=lambda value: f"{value:.1f} km",
+            options=[0.5, 1.0, 1.5, 3.0, 5.0, 10.0],
+            value=1.5,
+            format_func=lambda value: f"{value:.1f} km" if value >= 1 else "500 metres",
             key="location_map_broker_radius_km",
         )
     with map_controls_col2:
@@ -3430,12 +3333,12 @@ if selected_coordinates is not None:
         ),
         attr="Tiles © Esri",
         name="Satellite imagery",
-        show=True,
+        show=False,
     ).add_to(location_map)
     folium.TileLayer(
         "OpenStreetMap",
         name="Street map",
-        show=False,
+        show=True,
     ).add_to(location_map)
     folium.Circle(
         [latitude, longitude],
@@ -3474,7 +3377,10 @@ if selected_coordinates is not None:
                 str(value).strip()
                 for value in (
                     listing.get("address"),
+                    listing.get("locality"),
+                    listing.get("area_name") or listing.get("area"),
                     listing.get("city"),
+                    listing.get("state"),
                     listing.get("pincode"),
                 )
                 if value
@@ -3491,7 +3397,7 @@ if selected_coordinates is not None:
         )
         folium.Marker(
             [listing_latitude, listing_longitude],
-            tooltip=f"{listing_type}: {listing_title}",
+            tooltip=f"{listing_type}: {listing_title} · {listing_address}",
             popup=folium.Popup(listing_popup, max_width=320),
             icon=folium.Icon(color=marker_color, icon="home", prefix="fa"),
         ).add_to(location_map)
@@ -3685,6 +3591,10 @@ if st.button(
     "Calculate OSM micro-location score (1.5 km)",
     key="calculate_micro_location_score",
     disabled=location_coordinates is None,
+    help=(
+        "Requires a selected location with latitude and longitude. Use Find area, "
+        "your current location, or enter coordinates manually first."
+    ),
 ):
     update_micro_location_score(location_coordinates)
 
@@ -3714,19 +3624,21 @@ if has_current_micro_score:
     )
 else:
     location_score = None
-    st.caption(
-        "Micro-location score: unavailable. It is not applied to the estimate "
-        "until a nearby-amenity lookup succeeds."
-    )
     if location_coordinates is None:
         st.info(
-            "This manual location has no coordinates. You can still estimate "
-            "the plot using its city/locality and available indicative rates."
+            "This button is disabled because no map coordinates are set. Use Find "
+            "area, your current location, or enter latitude and longitude manually. "
+            "A city or locality name alone is not enough for an OSM score."
         )
     elif st.session_state.get("micro_location_status") == "unavailable":
         st.warning(
-            "Live nearby amenity information is unavailable. Plot valuation "
-            "remains enabled without a micro-location adjustment."
+            "Nearby amenity data is unavailable. You can still value this land; "
+            "no location adjustment is applied. Select Calculate again to retry."
+        )
+    else:
+        st.caption(
+            "A location adjustment is applied only after a nearby-amenity lookup "
+            "succeeds."
         )
 
 if has_current_micro_score:
@@ -4273,21 +4185,21 @@ if (
 
 st.write("")
 dashboard_tabs = [
-    "🏡 Nearby Properties & Land for Sale",
+    "Nearby Properties & Land for Sale",
     "Valuation",
-    "📸 AI Photo Analysis",
+    "AI Photo Analysis",
     "AI Studio",
     "Market Trends",
     "Investment Calculator",
 ]
 selected_home_feature = st.session_state.pop("_home_selected_feature", None)
 home_feature_tab = {
-    "🏠 AI Property Valuation": "Valuation",
-    "🌿 AI Land Valuation": "Valuation",
-    "📸 AI Property Image Analysis": "📸 AI Photo Analysis",
-    "✍️ Property Listing & Marketing": "AI Studio",
-    "🛠️ Renovation Cost Estimator": "AI Studio",
-    "📄 Property Reports": "Valuation",
+    "AI Property Valuation": "Valuation",
+    "AI Land Valuation": "Valuation",
+    "AI Property Image Analysis": "AI Photo Analysis",
+    "Property Listing & Marketing": "AI Studio",
+    "Renovation Cost Estimator": "AI Studio",
+    "Property Reports": "Valuation",
 }
 default_dashboard_tab = home_feature_tab.get(selected_home_feature)
 nearby_tab, report_tab, photo_analysis_tab, ai_studio_tab, market_tab, investment_tab = st.tabs(
@@ -4296,13 +4208,13 @@ nearby_tab, report_tab, photo_analysis_tab, ai_studio_tab, market_tab, investmen
 )
 
 with nearby_tab:
-    st.subheader("🏡 Nearby Properties & Land for Sale")
+    st.subheader("Nearby Properties & Land for Sale")
     broker_subtab, dataset_tab, live_tab, combined_tab = st.tabs(
         [
-            "🏢 Broker Direct Listings",
-            "🏠 Dataset Listings (Internal)",
-            "🌐 Live Market Listings",
-            "🔀 Combined View",
+            "Broker Direct Listings",
+            "Dataset Listings (Internal)",
+            "Live Market Listings",
+            "Combined View",
         ]
     )
 
@@ -4325,9 +4237,9 @@ with nearby_tab:
 
     radius_km = st.select_slider(
         "Search radius",
-        options=[1.5, 3.0, 5.0, 10.0, 20.0],
-        value=5.0,
-        format_func=lambda value: f"{value:.1f} km",
+        options=[0.5, 1.0, 1.5, 3.0, 5.0, 10.0],
+        value=1.5,
+        format_func=lambda value: f"{value:.1f} km" if value >= 1 else "500 metres",
         key="nearby_property_radius_km",
     )
 
@@ -4952,10 +4864,11 @@ with photo_analysis_tab:
         photo_approved_sales = property_dataset.get_verified_sales_dataframe()
         photo_dataset_status = property_dataset.get_dataset_dashboard()
         photo_valuation_bundle = None
-        if photo_dataset_status["ready"]:
+        if photo_dataset_status["ready"] and Path(MODEL_PATH).is_file():
             photo_valuation_bundle = load_or_train_model(
                 photo_approved_sales,
                 model_path=MODEL_PATH,
+                allow_training=False,
             )
     except (
         OSError,

@@ -191,9 +191,15 @@ def _render_dataset_management_tab(admin: dict) -> None:
             model_bundle = price_model.load_or_train_model(
                 diagnostic_sales,
                 model_path=price_model.MODEL_PATH,
+                allow_training=False,
+            )
+        except price_model.TrainingDataError as error:
+            model_error = str(error)
+            st.info(
+                "No trained valuation model is available. Training will remain "
+                "off until an administrator explicitly starts it."
             )
         except (
-            price_model.TrainingDataError,
             OSError,
             RuntimeError,
             ValueError,
@@ -295,6 +301,25 @@ def _render_dataset_management_tab(admin: dict) -> None:
             "Estimator input diagnostics are unavailable until the verified dataset "
             "and compatible production model both pass readiness checks."
         )
+
+    status_metrics = st.columns(5)
+    status_metrics[0].metric(
+        "Model Status",
+        "Trained" if diagnostics_enabled else "Not Trained",
+    )
+    status_metrics[1].metric(
+        "Dataset Status",
+        "Selected" if dashboard["ready"] else "No Dataset Selected",
+    )
+    status_metrics[2].metric(
+        "Training Status",
+        "Complete" if diagnostics_enabled else "Waiting",
+    )
+    status_metrics[3].metric("Model Accuracy", "N/A")
+    status_metrics[4].metric(
+        "Prediction Status",
+        "Available" if diagnostics_enabled else "Model Not Available",
+    )
 
     st.markdown("#### Approved-record district coverage")
     district_coverage = dashboard["district_coverage"]
@@ -1003,6 +1028,7 @@ def _render_dataset_management_tab(admin: dict) -> None:
                     format_indian_rupees(bundle["rmse"]),
                 )
                 metric_col3.metric("Holdout R²", f"{bundle['r2']:.3f}")
+                st.rerun()
             except (ValueError, OSError, RuntimeError, TypeError) as error:
                 st.error(
                     "Model training failed. Valuation remains disabled until a "
@@ -1367,7 +1393,7 @@ def render_admin_portal() -> None:
         st.error("Administrator access is required to view this page.")
         return
 
-    st.title("🛡️ AI Estate Admin")
+    st.title("AI Estate Admin")
     st.caption(f"Signed in as {admin.get('username')} · Platform administration")
 
     users = auth_manager.list_registered_users()
@@ -1386,10 +1412,10 @@ def render_admin_portal() -> None:
 
     users_tab, brokers_tab, listings_tab, dataset_tab = st.tabs(
         [
-            "👤 User Accounts",
-            "🏢 Broker Accounts",
-            "🏘️ Property Listings",
-            "📊 Valuation Dataset",
+            "User Accounts",
+            "Broker Accounts",
+            "Property Listings",
+            "Valuation Dataset",
         ]
     )
 
@@ -1455,7 +1481,7 @@ def render_admin_portal() -> None:
                 approve_col, reject_col = st.columns(2)
                 with approve_col:
                     if st.button(
-                        "✅ Approve and publish listing",
+                        "Approve and publish listing",
                         type="primary",
                         use_container_width=True,
                         key=f"admin_listing_approve_{selected_listing.get('listing_id')}",
@@ -1508,5 +1534,5 @@ def render_admin_portal() -> None:
         _render_dataset_management_tab(admin)
 
     st.divider()
-    if st.button("🚪 Sign out", key="admin_logout", use_container_width=True):
+    if st.button("Sign out", key="admin_logout", use_container_width=True):
         auth_manager.logout_user()

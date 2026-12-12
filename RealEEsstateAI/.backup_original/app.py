@@ -1,21 +1,7 @@
 
-import os
-import runpy
-import sys
-import streamlit as st
-
-_project_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if _project_dir not in sys.path:
-    sys.path.insert(0, _project_dir)
-
-# Keep deployments configured to this legacy entrypoint on the current app.
-runpy.run_path(os.path.join(_project_dir, "app.py"), run_name="__main__")
-st.stop()
-
 import streamlit as st
 import pandas as pd
 import os
-import sys
 import base64
 import json
 import math
@@ -33,7 +19,6 @@ import streamlit.components.v1 as components
 from streamlit_image_coordinates import streamlit_image_coordinates
 from PIL import Image, ImageOps
 from geopy.distance import geodesic
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from price_model import MODEL_PATH, VISUAL_COLUMNS, load_or_train_model
 from inspection_store import DEFAULT_INSPECTIONS_DIR, list_inspections, save_inspection
 from train_land_model import (
@@ -82,7 +67,7 @@ st.set_page_config(
 # PATHS
 # ============================================================
 
-BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 browser_geolocation = components.declare_component(
     "ai_estate_browser_geolocation",
     path=os.path.join(BASE_DIR, "components", "geolocation"),

@@ -2,6 +2,7 @@
 import streamlit as st
 import pandas as pd
 import os
+import sys
 import base64
 import json
 import math
@@ -19,6 +20,7 @@ import streamlit.components.v1 as components
 from streamlit_image_coordinates import streamlit_image_coordinates
 from PIL import Image, ImageOps
 from geopy.distance import geodesic
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from price_model import MODEL_PATH, VISUAL_COLUMNS, load_or_train_model
 from inspection_store import DEFAULT_INSPECTIONS_DIR, list_inspections, save_inspection
 from train_land_model import (
